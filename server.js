@@ -24,7 +24,7 @@ const path = require('path');
 const PORT = process.env.PORT || 3000;
 const ADMIN_KEY = process.env.ADMIN_KEY || '';                 // باسورد صفحة /admin (إجباري)
 const SELLER_LAST9 = (process.env.SELLER_NUMBER || '0599747574').replace(/\D/g, '').slice(-9); // رقمك
-const REQUIRE_RECEIPT = process.env.REQUIRE_RECEIPT === 'true'; // true = لازم إشعار استلام من جوالك
+const REQUIRE_RECEIPT = false; // ملغي نهائياً بطلب وسام (2026-11-29): الشراء بتحقق رسالة الزبون فقط // true = لازم إشعار استلام من جوالك
 const INCOMING_SECRET = process.env.INCOMING_SECRET || '';     // سر تطبيق SMS Forwarder (إشعار الاستلام)
 const RECEIPT_MAX_AGE_MIN = Number(process.env.RECEIPT_MAX_AGE_MIN || 30);
 const HASH_TTL_SEC = 60 * 60 * 24 * 30;                        // رسالة الدفع المستخدمة ما بتنقبل 30 يوم
@@ -204,12 +204,14 @@ function normalize(s) {
 }
 const SMS_RE = /تم\s*تحويل\s*ILS\s*([\d,]+(?:\.\d+)?)\s*(?:الى|إلى|الي)\s*\+?(\d{9,15})\s*رصيدك\s*الحالي\s*ILS\s*([\d,]+(?:\.\d+)?)/i;
 function num(x) { return parseFloat(String(x).replace(/,/g, '')); }
+/* رسالة الاستلام اللي بتوصل جوالك: استلمت مبلغ ILS 1.00 من <رقم أو اسم> رصيدك الحالي ILS 5.00 */
+const RCPT_RE = /استلمت\s*مبلغ\s*ILS\s*([\d,]+(?:\.\d+)?)\s*من\s*(.+?)\s*رصيدك\s*الحالي\s*ILS\s*([\d,]+(?:\.\d+)?)/i;
 function parseSms(raw) {
   const s = normalize(raw);
   if (!s) return { ok: false, error: 'الصق رسالة الدفع كاملة' };
   if (s.length > 300) return { ok: false, error: 'الرسالة طويلة، الصق رسالة التحويل فقط' };
   const m = s.match(SMS_RE);
-  if (!m) return { ok: false, error: 'صيغة الرسالة غير صحيحة. لازم تكون رسالة جوال باي الأصلية: «تم تحويل ILS ... الى ... رصيدك الحالي ILS ...»' };
+  if (!m) return { ok: false, error: 'الرسالة غير صحيحة. افتح تطبيق الرسائل ثم اختر المرسل JAWWAL PAY ثم قم بنسخ رسالة التحويل وقم بلصقها' };
   const amount = num(m[1]), balance = num(m[3]);
   if (!isFinite(amount) || !isFinite(balance) || amount <= 0 || balance < 0) return { ok: false, error: 'أرقام الرسالة غير صالحة' };
   return { ok: true, amount, to: m[2].slice(-9), balance };
@@ -574,16 +576,16 @@ async function handle(req, res) {
     if (Math.abs(sms.amount - plan.price) > 0.001)
       return send(res, 400, { ok: false, error: 'المبلغ بالرسالة (' + sms.amount.toFixed(2) + ' ILS) لا يطابق سعر الباقة (' + plan.price.toFixed(2) + ' ILS)' });
     if (sms.to !== SELLER_LAST9)
-      return send(res, 400, { ok: false, error: 'الرسالة محوّلة لرقم غير رقم البائع' });
+      return send(res, 400, { ok: false, error: 'المبلغ محوّل لرقم غير رقم البائع' });
     if ((await store.count(plan.id)) === 0)
       return send(res, 409, { ok: false, error: 'نفدت بطاقات هذه الباقة حالياً، تواصل مع وسام' });
 
     /* (ب) منع تكرار نفس الرسالة */
-    const hash = crypto.createHash('sha256').update(sms.amount.toFixed(2) + '|' + sms.to + '|' + sms.balance.toFixed(2)).digest('hex');
+    /*const hash = crypto.createHash('sha256').update(sms.amount.toFixed(2) + '|' + sms.to + '|' + sms.balance.toFixed(2)).digest('hex');
     if (!(await store.claimHash(hash, HASH_TTL_SEC))) {
       notify('⚠️ <b>محاولة شراء برسالة مكررة</b>\n📦 ' + esc(plan.name) + '\n🌐 ' + esc(ip) + '\n<code>' + esc(normalize(b.message).slice(0, 200)) + '</code>');
       return send(res, 409, { ok: false, error: 'هذه الرسالة مستخدمة من قبل' });
-    }
+    }*/
 
     /* (ج) تأكيد الاستلام من جوالك (إذا مفعّل REQUIRE_RECEIPT) */
     let receipt = null;
@@ -615,7 +617,7 @@ async function handle(req, res) {
       '🔑 الباسورد: <code>' + esc(card.p) + '</code>\n━━━━━━━━━━\n' +
       '💳 رسالة الدفع:\n<code>' + esc(normalize(b.message).slice(0, 300)) + '</code>\n' +
       '💵 رصيد الزبون بعد الدفع: ' + sms.balance.toFixed(2) + ' ILS\n' +
-      (receipt ? '✅ تم تأكيد الاستلام من جوالك\n' : '⚠️ بدون تأكيد استلام (الرسالة من الزبون فقط)\n') +
+      (receipt ? '✅ تم تأكيد الاستلام من جوالك' + (receipt.from ? ' (المرسل: ' + esc(receipt.from) + ')' : '') + '\n' : '') +
       '🌐 IP: ' + esc(ip) + '\n🕐 ' + fmtDT(Date.now()));
     if (left <= LOW_STOCK) {
       notify((left === 0 ? '🚨 <b>نفد مخزون باقة ' : '⚠️ <b>مخزون قليل: باقة ') + esc(plan.name) + '</b>\nالمتبقي: <b>' + left + '</b> بطاقة',
@@ -624,16 +626,26 @@ async function handle(req, res) {
     return send(res, 200, { ok: true, plan: plan.name, username: card.u, password: card.p });
   }
 
-  /* --- webhook: إشعار استلام الدفعة من جوالك (تطبيق SMS Forwarder) --- */
+  /* --- webhook: إشعار استلام الدفعة من جوالك (آيفون: Shortcuts / أندرويد: SMS Forwarder) ---
+     الرسالة المتوقعة (بتوصلك من جوال باي):
+       استلمت مبلغ ILS 1.00 من 00970599935624 رصيدك الحالي ILS 5.00
+       استلمت مبلغ ILS 1.00 من ريم معين الخياط رصيدك الحالي ILS 36.00
+     (بعد "من" ممكن يكون رقم أو اسم). السيرفر بيحفظ المبلغ والمرسل، وبيسحب منه إشعار عند كل شراء. */
   if (p === '/api/incoming' && req.method === 'POST') {
     const b = await bodyObj(req);
     const secret = req.headers['x-secret'] || b.secret || u.searchParams.get('secret') || '';
     if (!INCOMING_SECRET || !eq(secret, INCOMING_SECRET)) return send(res, 401, { ok: false });
-    const msg = normalize(b.message || b.text || b.body || '');
-    if (/تم\s*تحويل/.test(msg)) return send(res, 200, { ok: true, ignored: 'outgoing' });   // رسالة تحويل صادرة
-    const m = msg.match(/ILS\s*([\d,]+(?:\.\d+)?)/i);
-    if (!m) return send(res, 200, { ok: true, ignored: 'no amount' });
-    await store.addReceipt(num(m[1]).toFixed(2), { t: Date.now() });
+    const msg = normalize(b.message || b.text || b.body || '').slice(0, 300);
+    const m = msg.match(RCPT_RE);
+    if (!m) {
+      if (/استلمت/.test(msg)) notify('⚠️ <b>وصلت رسالة استلام بصيغة غير معروفة</b>\n<code>' + esc(msg) + '</code>\nما انحسبت كدفعة. ابعتها للمطوّر لنضبط الصيغة.');
+      return send(res, 200, { ok: true, ignored: 'format' });
+    }
+    const amount = num(m[1]), from = m[2].slice(0, 60), balance = num(m[3]);
+    const rh = crypto.createHash('sha256').update('rc|' + amount.toFixed(2) + '|' + from + '|' + balance.toFixed(2)).digest('hex');
+    if (!(await store.claimHash(rh, 86400))) return send(res, 200, { ok: true, ignored: 'duplicate' });   // نفس الرسالة انبعتت مرتين
+    await store.addReceipt(amount.toFixed(2), { t: Date.now(), from, balance });
+    notify('💵 <b>وصلتك دفعة</b>\n💰 المبلغ: ' + amount.toFixed(2) + ' ILS\n👤 من: ' + esc(from) + '\n💳 رصيدك الآن: ' + balance.toFixed(2) + ' ILS\n🕐 ' + fmtDT(Date.now()));
     return send(res, 200, { ok: true });
   }
 

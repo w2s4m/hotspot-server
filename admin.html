@@ -8,23 +8,59 @@
 <html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>WESAM TECH - المدير</title>
 <style>
-/* ألوان وتنسيقات الصفحة (غيّرها إذا بدك) */
-body{margin:0;padding:16px;background:#0b0d14;color:#f5f2ea;font-family:Tahoma,Arial,sans-serif}
-.box{max-width:760px;margin:0 auto 16px;padding:16px;border-radius:14px;background:#161a26;border:1px solid #2a3042}
-h2{margin:0 0 12px;font-size:18px;color:#f7dc92}
-input,select,textarea,button{font:inherit;width:100%;box-sizing:border-box;padding:10px;border-radius:10px;border:1px solid #333b52;background:#0b0d14;color:#fff;margin-bottom:8px}
-textarea{min-height:160px;direction:ltr;font-family:monospace}
-button{background:#e0b04a;color:#1b1303;font-weight:700;cursor:pointer;border:0}
-table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:6px;border-bottom:1px solid #2a3042;text-align:right}
-.stock{display:flex;flex-wrap:wrap;gap:8px}.chip{padding:8px 12px;border-radius:10px;background:#0b0d14;border:1px solid #333b52}.low{border-color:#ff5a5f;color:#ff9a9d}
-#msg{color:#34d399;min-height:20px}
+/* ===== WESAM TECH — لوحة المدير (ثيم Ticket Portal) ===== */
+*{box-sizing:border-box}
+body{margin:0;padding:20px 14px 40px;color:#0f2a2e;font-family:"Segoe UI",Tahoma,Arial,sans-serif;
+ background:#e8f2f0;background-image:radial-gradient(rgba(15,42,46,.16) 1.5px,transparent 1.7px);background-size:22px 22px;min-height:100vh}
+.brand-head{max-width:820px;margin:0 auto 18px;display:flex;align-items:center;gap:12px}
+.brand-mark{width:44px;height:44px;flex:none;display:grid;place-items:center;font-size:22px;font-weight:900;color:#0f2a2e;border-radius:12px;
+ background:#ffc933;border:2px solid #0f2a2e;box-shadow:-4px 4px 0 #0f2a2e}
+.brand-head b{font-size:19px}
+.brand-head small{display:block;font-size:12px;color:#3f5d5b;font-weight:600}
+.box{max-width:820px;margin:0 auto 16px;padding:20px;background:#fff;border:2px solid #0f2a2e;border-radius:18px;box-shadow:-6px 6px 0 #0f2a2e}
+.box.login{max-width:430px;margin-top:6vh;text-align:center}
+.box.login h2{justify-content:center}
+h2{margin:0 0 14px;font-size:17px;font-weight:900;color:#0f2a2e;display:inline-flex;align-items:center;gap:8px;
+ background:linear-gradient(transparent 62%,#ffc933 62%);padding:0 4px}
+input,select,textarea,button{font:inherit;width:100%;padding:12px 14px;border:2px solid #0f2a2e;border-radius:12px;background:#fff;color:#0f2a2e;margin-bottom:10px;outline:none;transition:box-shadow .15s}
+input:focus,select:focus,textarea:focus{box-shadow:-4px 4px 0 #0f2a2e;background:#fffbea}
+textarea{min-height:150px;direction:ltr;font-family:Consolas,monospace;font-size:13px;resize:vertical}
+button{background:#ffc933;color:#0f2a2e;font-weight:900;cursor:pointer;box-shadow:-4px 4px 0 #0f2a2e}
+button:hover{transform:translate(1px,-1px);box-shadow:-5px 5px 0 #0f2a2e}
+button:active{transform:translate(-3px,3px);box-shadow:-1px 1px 0 #0f2a2e}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{padding:9px 8px;text-align:right;color:#0f2a2e;background:#a9ead6;border:2px solid #0f2a2e;white-space:nowrap}
+td{padding:8px;border-bottom:2px solid #e3eeec;text-align:right;font-weight:600}
+tbody tr:hover{background:#fffbea}
+.stock{display:flex;flex-wrap:wrap;gap:10px}
+.chip{padding:9px 14px;border-radius:999px;background:#fff;border:2px solid #0f2a2e;font-weight:800;box-shadow:-3px 3px 0 #0f2a2e}
+.chip.low{border-color:#0f2a2e;color:#0f2a2e;background:#ffd9d2}
+details{border-bottom:2px dashed rgba(15,42,46,.3)}
+details:last-child{border-bottom:0}
+summary{font-weight:800;color:#0f2a2e}
+pre{border:2px solid #0f2a2e}
+#router{font-size:14px;line-height:1.9;font-weight:600}
+#msg{color:#0a9f6e;min-height:20px;font-weight:800}
+/* ===== هيكل الداشبورد ===== */
+.brand-head{position:sticky;top:0;z-index:50;padding:10px 6px;background:rgba(232,242,240,.9);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);border-radius:0 0 14px 14px}
+.dash{display:grid;grid-template-columns:1fr;gap:18px;max-width:820px;margin:0 auto}
+.dash .box{max-width:none;margin:0}
+@media(min-width:900px){
+ .dash{max-width:1180px;grid-template-columns:1fr 1fr}
+ .dash .box.wide{grid-column:1/-1}
+ body{padding:24px 22px 48px}
+ .brand-head{max-width:1180px}
+}
 </style></head><body>
 
+<div class="brand-head"><div class="brand-mark">W</div><div><b>WESAM TECH</b><small>لوحة تحكم الهوت سبوت</small></div></div>
+
 <!-- نموذج الدخول -->
-<div class="box"><h2>دخول المدير</h2><input id="key" type="password" placeholder="ADMIN_KEY"><button id="go">دخول</button></div>
+<div class="box login"><h2>دخول المدير</h2><input id="key" type="password" placeholder="ADMIN_KEY"><button id="go">دخول</button></div>
 
 <!-- كل المحتوى مخفي لحد ما تدخل بمفتاح صحيح -->
 <div id="app" style="display:none">
+ <div class="dash">
  <div class="box"><h2>حالة الراوتر</h2><div id="router"></div></div>
  <div class="box"><h2>المخزون</h2><div class="stock" id="stock"></div></div>
  <div class="box"><h2>إضافة بطاقات</h2>
@@ -32,8 +68,9 @@ table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:6px;borde
   <textarea id="cards" placeholder="كل بطاقة بسطر:&#10;user1 pass1&#10;abc123 xyz789&#10;(كود واحد؟ اكتبه لحاله)&#10;أي حروف وأرقام وأي طول (حتى 64)"></textarea>
   <button id="add">إضافة للمخزون</button><div id="msg"></div></div>
  <div class="box"><h2>كل البطاقات المتاحة</h2><div id="cardsList"></div></div>
- <div class="box"><h2>البطاقات المفعّلة</h2><div style="overflow-x:auto"><table><thead><tr><th>اليوزر</th><th>الباقة</th><th>التفعيل</th><th>تنتهي</th></tr></thead><tbody id="acts"></tbody></table></div></div>
- <div class="box"><h2>آخر المبيعات</h2><div style="overflow-x:auto"><table><thead><tr><th>الوقت</th><th>الباقة</th><th>السعر</th><th>اليوزر</th><th>الباسورد</th><th>الرصيد</th></tr></thead><tbody id="sales"></tbody></table></div></div>
+ <div class="box wide"><h2>البطاقات المفعّلة</h2><div style="overflow-x:auto"><table><thead><tr><th>اليوزر</th><th>الباقة</th><th>التفعيل</th><th>تنتهي</th></tr></thead><tbody id="acts"></tbody></table></div></div>
+ <div class="box wide"><h2>آخر المبيعات</h2><div style="overflow-x:auto"><table><thead><tr><th>الوقت</th><th>الباقة</th><th>السعر</th><th>اليوزر</th><th>الباسورد</th><th>الرصيد</th></tr></thead><tbody id="sales"></tbody></table></div></div>
+ </div>
 </div>
 
 <script>
