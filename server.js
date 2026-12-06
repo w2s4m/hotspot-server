@@ -388,6 +388,24 @@ async function showCards(chat, planId) {
   }
 }
 
+/* قائمة حذف تفاعلية: كل بطاقات الباقة قدامك، وجنب كل وحدة زر 🗑 — اضغطه بتنحذف وبتتحدث القائمة */
+async function showDeleteList(chat, planId) {
+  const pl = PLANS.find(p => p.id === planId); if (!pl) return showMenu(chat);
+  const cards = (await store.list(planId)).map(x => JSON.parse(x));
+  if (!cards.length) return say(chat, '🗑 باقة <b>' + esc(pl.name) + '</b> فاضية — ما في بطاقات للحذف.', { inline_keyboard: [[BTN_MENU]] });
+  const rows = [];
+  for (const c of cards.slice(0, 50)) {
+    const cb = 'x:' + planId + ':' + c.u;
+    if (cb.length > 64) continue;   // حد تيليجرام لبيانات الزر — اليوزر الطويل بينحذف بالكتابة
+    rows.push([{ text: '🗑 ' + c.u + (c.p !== c.u ? '  /  ' + c.p : ''), callback_data: cb }]);
+  }
+  rows.push([{ text: '✍️ حذف بيوزر مكتوب', callback_data: 'w:' + planId }]);
+  rows.push([BTN_MENU]);
+  let t = '🗑 <b>حذف من باقة ' + esc(pl.name) + '</b> — ' + cards.length + ' بطاقة بالمخزون\nاضغط 🗑 جنب البطاقة اللي بدك تحذفها:';
+  if (cards.length > 50) t += '\n(ظاهر أول 50 بطاقة بس)';
+  return say(chat, t, { inline_keyboard: rows });
+}
+
 /* حالة الراوتر (بتتحدث من إشارات سكربت الراوتر) */
 /* router = إشارات جهاز المراقبة (صفحة /monitor) أو سكربت الراوتر - هاي اللي بتحدد متصل/منقطع
    portal = آخر مرة زبون فتح صفحة الدخول (بنعرف منها IP العام وعنوان الهوتسبت) */
@@ -440,11 +458,21 @@ async function onCallback(chat, data) {
       { inline_keyboard: [[{ text: '❌ إلغاء', callback_data: 'menu' }]] });
   }
   if (data === 'del') return say(chat, '🗑 من أي باقة بدك تحذف بطاقة؟', kbPlans('d:', false));
-  if (data.startsWith('d:')) {
+  if (data.startsWith('d:')) return showDeleteList(chat, data.slice(2));
+  if (data.startsWith('w:')) {
     const pl = PLANS.find(p => p.id === data.slice(2)); if (!pl) return;
     pending.set(chat, 'del:' + pl.id);
     return say(chat, '🗑 حذف بطاقات من باقة <b>' + esc(pl.name) + '</b>\n\nأرسل <b>يوزر</b> البطاقة اللي بدك تحذفها بالرسالة الجاية (يوزر واحد أو عدة يوزرات، كل واحد بسطر).\n⚠️ الحذف من المخزون بس — البطاقة اللي انباعت ما بتنحذف من هون.',
       { inline_keyboard: [[{ text: '❌ إلغاء', callback_data: 'menu' }]] });
+  }
+  if (data.startsWith('x:')) {
+    const rest = data.slice(2), i = rest.indexOf(':');
+    if (i < 0) return;
+    const planId = rest.slice(0, i), user = rest.slice(i + 1);
+    const pl = PLANS.find(p => p.id === planId); if (!pl) return;
+    const deleted = await deleteCard(planId, user);
+    await say(chat, deleted ? '✅ انحذفت البطاقة <code>' + esc(user) + '</code> من باقة <b>' + esc(pl.name) + '</b>' : '⚠️ البطاقة <code>' + esc(user) + '</code> مش موجودة بمخزون <b>' + esc(pl.name) + '</b>');
+    return showDeleteList(chat, planId);
   }
 }
 
