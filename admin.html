@@ -100,8 +100,18 @@ function load(){api('/api/admin/summary').then(function(d){
  // كل البطاقات (قسم لكل باقة، بتضغط عليه بينفتح)
  var cl=$('cardsList');cl.innerHTML='';
  d.plans.forEach(function(p){var det=document.createElement('details');var sm=document.createElement('summary');sm.textContent=p.name+' - '+(d.cards[p.id]||[]).length+' بطاقة';sm.style.cssText='cursor:pointer;padding:8px 0';det.appendChild(sm);
-  var pre=document.createElement('pre');pre.style.cssText='direction:ltr;text-align:left;background:#0b0d14;padding:10px;border-radius:10px;overflow:auto;margin:0 0 8px';
-  pre.textContent=(d.cards[p.id]||[]).map(function(c){return c.u+'  '+c.p}).join('\n')||'(فاضي)';det.appendChild(pre);cl.appendChild(det)});
+  var box=document.createElement('div');box.style.cssText='direction:ltr;text-align:left;background:#0b0d14;color:#f5f2ea;padding:10px;border-radius:10px;overflow:auto;margin:0 0 8px';
+  var list=d.cards[p.id]||[];
+  if(!list.length)box.textContent='(فاضي)';
+  list.forEach(function(c){var row=document.createElement('div');row.style.cssText='display:flex;justify-content:space-between;align-items:center;gap:10px;padding:2px 0';
+   var sp=document.createElement('span');sp.textContent=c.u+'  '+c.p;row.appendChild(sp);
+   var del=document.createElement('button');del.type='button';del.textContent='🗑 حذف';del.style.cssText='cursor:pointer;width:auto;margin:0;padding:4px 12px;font-size:13px';
+   del.onclick=function(){if(!confirm('حذف البطاقة '+c.u+' من باقة '+p.name+'؟'))return;
+    api('/api/admin/cards/delete',{method:'POST',body:JSON.stringify({planId:p.id,user:c.u})}).then(function(r){
+     $('msg').textContent=r.ok?(r.deleted?('انحذفت البطاقة '+c.u+' | المخزون الآن: '+r.stock):'البطاقة مش موجودة بالمخزون'):('خطأ: '+(r.error||''));
+     if(r.ok)load()})};
+   row.appendChild(del);box.appendChild(row)});
+  det.appendChild(box);cl.appendChild(det)});
 
  // البطاقات المفعّلة
  var ta=$('acts');ta.innerHTML='';

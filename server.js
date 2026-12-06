@@ -80,6 +80,13 @@ class FileStore {
   async list(p) { return (this.db.stock[p] || []).slice(); }
   async push(p, arr) { (this.db.stock[p] = this.db.stock[p] || []).push(...arr); this._save(); }
   async pop(p) { const a = this.db.stock[p] || []; const v = a.shift(); this._save(); return v || null; }
+  /* حذف بطاقة من المخزون بيوزرها (بس اللي لسا ما انباعت) */
+  async removeCard(p, user) {
+    const a = this.db.stock[p] || [];
+    const i = a.findIndex(x => { try { return JSON.parse(x).u === user; } catch (e) { return false; } });
+    if (i < 0) return false;
+    a.splice(i, 1); this._save(); return true;
+  }
   /* منع تكرار رسالة الدفع */
   async claimHash(h, ttl) {
     const now = Date.now(), e = this.db.hashes[h];
@@ -103,6 +110,7 @@ class FileStore {
   async hSetMany(n, obj) { const h = (this.db.h[n] = this.db.h[n] || {}); Object.assign(h, obj); this._save(); }
   async hSetNX(n, k, v) { const h = (this.db.h[n] = this.db.h[n] || {}); if (k in h) return false; h[k] = v; this._save(); return true; }
   async hAll(n) { return Object.assign({}, this.db.h[n] || {}); }
+  async hDel(n, k) { if (this.db.h[n]) { delete this.db.h[n][k]; this._save(); } }
 }
 
 class RedisStore {
@@ -121,6 +129,13 @@ class RedisStore {
   async list(p) { return (await this.cmd(['LRANGE', 'stock:' + p, 0, -1])) || []; }
   async push(p, arr) { if (arr.length) await this.cmd(['RPUSH', 'stock:' + p, ...arr]); }
   async pop(p) { return (await this.cmd(['LPOP', 'stock:' + p])) || null; }   // LPOP ذرّي: مستحيل بطاقة تنباع مرتين
+  /* حذف بطاقة من المخزون بيوزرها: منجيب القائمة، منلاقي السطر الخام نفسه، ومنشيله بـ LREM */
+  async removeCard(p, user) {
+    const a = (await this.cmd(['LRANGE', 'stock:' + p, 0, -1])) || [];
+    const raw = a.find(x => { try { return JSON.parse(x).u === user; } catch (e) { return false; } });
+    if (raw === undefined) return false;
+    return (await this.cmd(['LREM', 'stock:' + p, 1, raw])) > 0;
+  }
   async claimHash(h, ttl) { return (await this.cmd(['SET', 'hash:' + h, '1', 'NX', 'EX', ttl])) === 'OK'; }
   async releaseHash(h) { await this.cmd(['DEL', 'hash:' + h]); }
   async addSale(s) { await this.cmd(['LPUSH', 'sales', JSON.stringify(s)]); await this.cmd(['LTRIM', 'sales', 0, 999]); }
@@ -144,6 +159,7 @@ class RedisStore {
     if (!Array.isArray(r)) return r;
     const o = {}; for (let i = 0; i < r.length; i += 2) o[r[i]] = r[i + 1]; return o;
   }
+  async hDel(n, k) { await this.cmd(['HDEL', n, k]); }
 }
 
 const store = (process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN)
@@ -258,6 +274,15 @@ async function addCards(planId, text) {
   return { added: fresh.length, dup: dup.length, bad: bad.length, stock: await store.count(planId) };
 }
 
+/* حذف بطاقة من مخزون باقتها (بيوزرها) + تنظيف الـ meta تبعها. برجع true إذا كانت موجودة وانحذفت */
+async function deleteCard(planId, user) {
+  const u = String(user || '').trim();
+  if (!u) return false;
+  const removed = await store.removeCard(planId, u);
+  if (removed) { try { await store.hDel('meta', u); } catch (e) {} }
+  return removed;
+}
+
 /* دوّر على بطاقة بالـ meta (طلب واحد) + هل لسا بمخزون باقتها (ما انباعت)؟ */
 async function lookupCard(user) {
   const m = await store.hGet('meta', user);
@@ -321,9 +346,10 @@ const BTN_MENU = { text: '🏠 القائمة', callback_data: 'menu' };
 const KB_MAIN = { inline_keyboard: [
   [{ text: '📦 البطاقات المتاحة', callback_data: 'cards' }],
   [{ text: '📡 حالة الراوتر', callback_data: 'status' }, { text: '🟢 البطاقات المفعّلة', callback_data: 'active' }],
-  [{ text: '➕ إضافة بطاقات', callback_data: 'add' }, { text: '📊 آخر المبيعات', callback_data: 'sales' }]
+  [{ text: '➕ إضافة بطاقات', callback_data: 'add' }, { text: '🗑 حذف بطاقة', callback_data: 'del' }],
+  [{ text: '📊 آخر المبيعات', callback_data: 'sales' }]
 ] };
-/* أزرار الباقات: prefix = c: (عرض) أو a: (إضافة) */
+/* أزرار الباقات: prefix = c: (عرض) أو a: (إضافة) أو d: (حذف) */
 function kbPlans(prefix, withAll) {
   const rows = []; let row = [];
   PLANS.forEach(p => { row.push({ text: p.name, callback_data: prefix + p.id }); if (row.length === 2) { rows.push(row); row = []; } });
@@ -356,7 +382,7 @@ async function showCards(chat, planId) {
     t += cards.length ? cards.map(c => '<code>' + esc(c.u) + (c.p !== c.u ? '  ' + esc(c.p) : '') + '</code>').join('\n') : '(فاضي)';
     const last = i === list.length - 1;
     const kb = last ? { inline_keyboard: [
-      planId !== 'all' ? [{ text: '➕ إضافة لهذه الباقة', callback_data: 'a:' + pl.id }] : [], [BTN_MENU]
+      planId !== 'all' ? [{ text: '➕ إضافة لهذه الباقة', callback_data: 'a:' + pl.id }, { text: '🗑 حذف من هذه الباقة', callback_data: 'd:' + pl.id }] : [], [BTN_MENU]
     ].filter(r => r.length) } : undefined;
     await say(chat, t, kb);
   }
@@ -413,12 +439,33 @@ async function onCallback(chat, data) {
     return say(chat, '➕ إضافة بطاقات لباقة <b>' + esc(pl.name) + '</b>\n\nأرسل البطاقات بالرسالة الجاية، <b>كل بطاقة بسطر</b>:\n<code>user1 pass1\nuser2 pass2\nabc123 xyz789</code>\n(بطاقة بكود واحد؟ اكتبه لحاله)\nأي حروف وأرقام وأي طول (حتى 64).',
       { inline_keyboard: [[{ text: '❌ إلغاء', callback_data: 'menu' }]] });
   }
+  if (data === 'del') return say(chat, '🗑 من أي باقة بدك تحذف بطاقة؟', kbPlans('d:', false));
+  if (data.startsWith('d:')) {
+    const pl = PLANS.find(p => p.id === data.slice(2)); if (!pl) return;
+    pending.set(chat, 'del:' + pl.id);
+    return say(chat, '🗑 حذف بطاقات من باقة <b>' + esc(pl.name) + '</b>\n\nأرسل <b>يوزر</b> البطاقة اللي بدك تحذفها بالرسالة الجاية (يوزر واحد أو عدة يوزرات، كل واحد بسطر).\n⚠️ الحذف من المخزون بس — البطاقة اللي انباعت ما بتنحذف من هون.',
+      { inline_keyboard: [[{ text: '❌ إلغاء', callback_data: 'menu' }]] });
+  }
 }
 
 async function onText(chat, text) {
   if (text.startsWith('/')) { pending.delete(chat); return showMenu(chat); }
-  const planId = pending.get(chat);
-  if (!planId) return showMenu(chat);
+  const pend = pending.get(chat);
+  if (!pend) return showMenu(chat);
+  /* وضع الحذف: القيمة del:<planId> — كل سطر يوزر بطاقة بدنا نشيلها من مخزون هالباقة */
+  if (String(pend).startsWith('del:')) {
+    const planId = String(pend).slice(4);
+    const pl = PLANS.find(p => p.id === planId); if (!pl) { pending.delete(chat); return showMenu(chat); }
+    const users = text.split(/\r?\n/).map(s => s.trim().split(/[\s,;:|]+/)[0]).filter(Boolean);
+    let deleted = 0; const missing = [];
+    for (const u of users) { if (await deleteCard(planId, u)) deleted++; else missing.push(u); }
+    pending.delete(chat);
+    return say(chat, '🗑 باقة <b>' + esc(pl.name) + '</b>: انحذفت <b>' + deleted + '</b> بطاقة' +
+      (missing.length ? '\n⚠️ ما لقيت بالمخزون: ' + missing.map(u => '<code>' + esc(u) + '</code>').join('، ') : '') +
+      '\n📦 المخزون الآن: <b>' + await store.count(planId) + '</b>',
+      { inline_keyboard: [[{ text: '🗑 حذف أخرى', callback_data: 'd:' + planId }], [BTN_MENU]] });
+  }
+  const planId = pend;
   const pl = PLANS.find(p => p.id === planId);
   const r = await addCards(planId, text);
   pending.delete(chat);
@@ -727,6 +774,14 @@ async function handle(req, res) {
     if (!plan) return send(res, 400, { ok: false, error: 'باقة غير صحيحة' });
     const r = await addCards(plan.id, b.text);
     return send(res, 200, { ok: true, added: r.added, dup: r.dup, bad: r.bad, stock: r.stock });
+  }
+  if (p === '/api/admin/cards/delete' && req.method === 'POST') {
+    if (!isAdmin(req)) return send(res, 401, { ok: false });
+    const b = await bodyObj(req);
+    const plan = PLANS.find(x => x.id === b.planId);
+    if (!plan) return send(res, 400, { ok: false, error: 'باقة غير صحيحة' });
+    const deleted = await deleteCard(plan.id, b.user);
+    return send(res, 200, { ok: true, deleted, stock: await store.count(plan.id) });
   }
 
   send(res, 404, { ok: false });
