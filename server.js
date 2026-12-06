@@ -361,15 +361,17 @@ function kbPlans(prefix, withAll) {
 
 /* نص ملخص المخزون */
 async function stockText() {
-  const lines = [];
+  const lines = []; let total = 0;
   for (const pl of PLANS) {
-    const n = await store.count(pl.id);
+    const n = await store.count(pl.id); total += n;
     lines.push((n === 0 ? '🚨' : n <= LOW_STOCK ? '⚠️' : '📦') + ' ' + esc(pl.name) + ': <b>' + n + '</b>');
   }
+  lines.push('━━━━━━━━━━━');
+  lines.push('📊 <b>المجموع: ' + total + ' بطاقة</b>');
   return lines.join('\n');
 }
 async function showMenu(chat) {
-  await say(chat, '🏠 <b>WESAM TECH - القائمة الرئيسية</b>\n\n' + await stockText(), KB_MAIN);
+  await say(chat, '✦ ━━━━━ <b>WESAM TECH</b> ━━━━━ ✦\n🏠 <b>القائمة الرئيسية</b>\n\n📦 <b>مخزون البطاقات:</b>\n' + await stockText() + '\n\n👇 اختر من الأزرار', KB_MAIN);
 }
 
 /* عرض البطاقات المتاحة مع الباسوردات */
@@ -378,7 +380,7 @@ async function showCards(chat, planId) {
   for (let i = 0; i < list.length; i++) {
     const pl = list[i];
     const cards = (await store.list(pl.id)).map(x => JSON.parse(x));
-    let t = '📦 <b>' + esc(pl.name) + '</b> (' + pl.price + ' شيكل) — <b>' + cards.length + '</b> بطاقة\n';
+    let t = '📦 ━━ <b>' + esc(pl.name) + '</b> ━━ (' + pl.price + ' شيكل) — <b>' + cards.length + '</b> بطاقة\n';
     t += cards.length ? cards.map(c => '<code>' + esc(c.u) + (c.p !== c.u ? '  ' + esc(c.p) : '') + '</code>').join('\n') : '(فاضي)';
     const last = i === list.length - 1;
     const kb = last ? { inline_keyboard: [
@@ -411,7 +413,7 @@ async function showDeleteList(chat, planId) {
    portal = آخر مرة زبون فتح صفحة الدخول (بنعرف منها IP العام وعنوان الهوتسبت) */
 const router = { t: 0, ip: '', hsIp: '', wanIp: '', uptime: 0, clients: '', offlineNotified: false, portal: { t: 0, ip: '', host: '' } };
 function statusText() {
-  const now = Date.now(), L = ['📡 <b>حالة الراوتر</b>', ''];
+  const now = Date.now(), L = ['📡 ━━━ <b>حالة الراوتر</b> ━━━', ''];
   const hs = router.hsIp || router.portal.host;
   if (router.t) {
     const online = now - router.t <= OFFLINE_MIN * 60000;
@@ -443,12 +445,12 @@ async function onCallback(chat, data) {
     const now = Date.now();
     const list = Object.values(acts).filter(r => !r.exp || r.exp > now).sort((a, b) => (a.exp || 9e15) - (b.exp || 9e15)).slice(0, 40);
     const t = list.length ? list.map(r => '👤 <code>' + esc(r.user) + '</code> — ' + esc(r.planName) + ' — ' + (r.exp ? 'باقي ' + fmtDur(r.exp - now) : 'دائمة')).join('\n') : 'ما في بطاقات مفعّلة حالياً';
-    return say(chat, '🟢 <b>البطاقات المفعّلة</b> (' + list.length + ')\n\n' + t, { inline_keyboard: [[BTN_MENU]] });
+    return say(chat, '🟢 ━━━ <b>البطاقات المفعّلة</b> ━━━ (' + list.length + ')\n\n' + t, { inline_keyboard: [[BTN_MENU]] });
   }
   if (data === 'sales') {
     const s = await store.sales(10);
     const t = s.length ? s.map(x => '🕐 ' + fmtDT(x.t) + '\n📦 ' + esc(x.plan) + ' | <code>' + esc(x.user) + '</code> <code>' + esc(x.pass || '') + '</code>').join('\n\n') : 'ما في مبيعات بعد';
-    return say(chat, '📊 <b>آخر المبيعات</b>\n\n' + t, { inline_keyboard: [[BTN_MENU]] });
+    return say(chat, '📊 ━━━ <b>آخر المبيعات</b> ━━━\n\n' + t, { inline_keyboard: [[BTN_MENU]] });
   }
   if (data === 'add') return say(chat, '➕ لأي باقة بدك تضيف بطاقات؟', kbPlans('a:', false));
   if (data.startsWith('a:')) {
