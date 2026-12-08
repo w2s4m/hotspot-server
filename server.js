@@ -9,6 +9,7 @@
    4) إشعارات: بيعة جديدة، مخزون قليل، أول تسجيل دخول للبطاقة، قرب انتهاء البطاقة،
       انقطاع الراوتر، تغيّر الـ IP العام.
    5) الراوتر بيبعت إشارات للسيرفر (سكربتات بمجلد router/).
+   6) قناة بيع واتساب رسمية (Cloud API): نفس المخزون والمبيعات، وإشعاراتها على تيليجرام.
 
    ملاحظة: بدون أي مكتبات خارجية (Node 18 أو أحدث). كل الأسرار بمتغيرات Render
    (Environment) وليس هون بالملف.
@@ -34,6 +35,13 @@ const OWNERS = String(process.env.TELEGRAM_CHAT_ID || '')      // رقمك (مم
   .split(',').map(s => s.trim()).filter(Boolean);
 const TG_API = process.env.TG_API || 'https://api.telegram.org';
 const TG_SECRET = crypto.createHash('sha256').update(TG_TOKEN || 'x').digest('hex').slice(0, 32); // سر الـ webhook
+
+const WA_TOKEN = process.env.WHATSAPP_TOKEN || '';             // توكن واتساب Cloud API الدائم (من Meta)
+const WA_PHONE_ID = process.env.WHATSAPP_PHONE_ID || '';       // معرّف رقم هاتف بوت الواتساب
+const WA_VERIFY = process.env.WHATSAPP_VERIFY_TOKEN || '';     // كلمة تحقق الـ webhook (إحنا بنختارها)
+const WA_SECRET = process.env.WHATSAPP_APP_SECRET || '';       // سر تطبيق Meta: للتحقق من توقيع الرسائل (اختياري)
+const WA_API = process.env.WA_API || 'https://graph.facebook.com/v21.0';
+const WA_ON = !!(WA_TOKEN && WA_PHONE_ID && WA_VERIFY);        // قناة الواتساب بتشتغل بس إذا اكتملت متغيراتها
 const LOW_STOCK = Number(process.env.LOW_STOCK || 3);          // نبّهني لما يضل هالعدد أو أقل بالباقة
 const WARN_MIN = Number(process.env.WARN_MIN || 10);           // نبّهني قبل انتهاء البطاقة بـ X دقيقة
 
@@ -528,6 +536,131 @@ async function setupTelegram() {
 }
 
 /* ==========================================================================
+   6ب) واتساب: قناة بيع رسمية (WhatsApp Cloud API)
+   نفس مخزون البطاقات ونفس تحقق رسالة جوال باي تبع /api/buy، وكل بيعة
+   بتوصل إشعارها لتيليجرام. الزبون: بيختار الباقة -> بيحوّل جوال باي ->
+   بيلصق رسالة التحويل -> بتوصله البطاقة بنفس المحادثة.
+   ========================================================================== */
+const WA_SESS_TTL = 30 * 60 * 1000;                            // جلسة الشراء بتنتهي بعد 30 دقيقة
+const waSess = new Map();                                      // رقم الزبون -> { planId, t }
+const waSeen = new Set();                                      // معرّفات رسائل انعالجت (ميتا ممكن يعيد إرسال الحدث)
+
+/* طلب إرسال لواتساب (رسالة نصية / تفاعلية / تعليم كمقروء) */
+async function waCall(payload) {
+  try {
+    const r = await fetch(WA_API + '/' + WA_PHONE_ID + '/messages', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + WA_TOKEN, 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const j = await r.json().catch(() => null);
+    if (!r.ok) { console.error('wa send', r.status, JSON.stringify(j)); return null; }
+    return j;
+  } catch (e) { console.error('wa send', e.message); return null; }
+}
+async function waText(to, text) {
+  return waCall({ messaging_product: 'whatsapp', to, type: 'text', text: { body: text } });
+}
+/* قائمة الباقات التفاعلية؛ إذا فشلت بنرجع لقائمة مرقّمة بالنص */
+async function waShowPlans(to) {
+  const rows = [];
+  for (const pl of PLANS) {
+    const n = await store.count(pl.id);
+    rows.push({ id: 'plan:' + pl.id, title: pl.name + ' — ' + pl.price + ' شيكل', description: n > 0 ? 'متوفرة' : 'نفدت حالياً' });
+  }
+  const j = await waCall({
+    messaging_product: 'whatsapp', to, type: 'interactive',
+    interactive: {
+      type: 'list',
+      body: { text: 'أهلاً بك في WESAM TECH 🌐\nاختر باقة النت اللي بدك تشتريها:' },
+      action: { button: 'عرض الباقات', sections: [{ title: 'باقات النت', rows }] }
+    }
+  });
+  if (j) return;
+  let t = 'أهلاً بك في WESAM TECH 🌐\nاختر باقة النت — رد برقم الباقة:\n';
+  PLANS.forEach((pl, i) => { t += (i + 1) + ') ' + pl.name + ' — ' + pl.price + ' شيكل\n'; });
+  await waText(to, t.trim());
+}
+/* اختيار باقة: بنحفظ الجلسة وبنبعت تعليمات الدفع */
+async function waPickPlan(to, plan) {
+  if ((await store.count(plan.id)) === 0)
+    return waText(to, 'نفدت بطاقات باقة «' + plan.name + '» حالياً 😔\nاكتب «قائمة» لعرض باقي الباقات.');
+  waSess.set(to, { planId: plan.id, t: Date.now() });
+  return waText(to, '📦 الباقة: ' + plan.name + ' — ' + plan.price + ' شيكل\n\n💳 حوّل ' + plan.price + ' شيكل عبر Jawwal Pay إلى الرقم:\n0' + SELLER_LAST9 + '\n\nثم الصق هنا رسالة تأكيد التحويل اللي وصلتك من JAWWAL PAY، وبوصلك البطاقة فوراً.\n(للإلغاء اكتب: الغاء)');
+}
+/* تنفيذ شراء واتساب: نفس فحوصات /api/buy (الصيغة + المبلغ + رقم البائع + المخزون) */
+async function waBuy(to, plan, message) {
+  const sms = parseSms(message);
+  if (!sms.ok) return waText(to, '❌ ' + sms.error + '\n\nأعد لصق الرسالة كاملة، أو اكتب «الغاء» للرجوع للقائمة.');
+  if (Math.abs(sms.amount - plan.price) > 0.001)
+    return waText(to, '❌ المبلغ بالرسالة (' + sms.amount.toFixed(2) + ' ILS) لا يطابق سعر الباقة (' + plan.price.toFixed(2) + ' ILS).\nحوّل المبلغ الصحيح والصق الرسالة من جديد، أو اكتب «الغاء».');
+  if (sms.to !== SELLER_LAST9)
+    return waText(to, '❌ المبلغ محوّل لرقم غير رقم البائع.\nرقمنا: 0' + SELLER_LAST9 + '\nحوّل للرقم الصحيح والصق الرسالة، أو اكتب «الغاء».');
+  if ((await store.count(plan.id)) === 0) {
+    waSess.delete(to);
+    return waText(to, 'نفدت بطاقات هذه الباقة حالياً 😔\nاكتب «قائمة» لاختيار باقة ثانية.');
+  }
+  /* سحب البطاقة من المخزون (ذرّي: مستحيل تنباع مرتين) */
+  const raw = await store.pop(plan.id);
+  if (!raw) { waSess.delete(to); return waText(to, 'نفدت بطاقات هذه الباقة حالياً 😔\nاكتب «قائمة» لاختيار باقة ثانية.'); }
+  const card = JSON.parse(raw);
+  await store.addSale({ t: Date.now(), plan: plan.name, price: plan.price, balance: sms.balance, user: card.u, pass: card.p,
+                        msg: normalize(message).slice(0, 300), ip: 'واتساب ' + to, receipt: false });
+  waSess.delete(to);
+  /* إشعارات تيليجرام: البيعة + تحذير المخزون (زي بيعات الويب بالضبط) */
+  const left = await store.count(plan.id);
+  notify('💰 <b>بيعة جديدة</b>\n━━━━━━━━━━\n' +
+    '📦 الباقة: ' + esc(plan.name) + ' (' + plan.price + ' شيكل)\n' +
+    '👤 اليوزر: <code>' + esc(card.u) + '</code>\n' +
+    '🔑 الباسورد: <code>' + esc(card.p) + '</code>\n━━━━━━━━━━\n' +
+    '💳 رسالة الدفع:\n<code>' + esc(normalize(message).slice(0, 300)) + '</code>\n' +
+    '💵 رصيد الزبون بعد الدفع: ' + sms.balance.toFixed(2) + ' ILS\n' +
+    '📱 القناة: واتساب — الزبون: <code>' + esc(to) + '</code>\n🕐 ' + fmtDT(Date.now()));
+  if (left <= LOW_STOCK) {
+    notify((left === 0 ? '🚨 <b>نفد مخزون باقة ' : '⚠️ <b>مخزون قليل: باقة ') + esc(plan.name) + '</b>\nالمتبقي: <b>' + left + '</b> بطاقة',
+      { inline_keyboard: [[{ text: '➕ إضافة بطاقات لهذه الباقة', callback_data: 'a:' + plan.id }]] });
+  }
+  return waText(to, '✅ تم الشراء بنجاح!\n📦 الباقة: ' + plan.name + '\n👤 اليوزر: ' + card.u + '\n🔑 الباسورد: ' + card.p + '\n\nاتصل بشبكة الواي فاي وسجّل دخول بهاي البيانات.\nشكراً لثقتك بـ WESAM TECH 🙏');
+}
+/* معالجة أحداث واتساب الواصلة من الـ webhook */
+async function onWhatsApp(body) {
+  for (const entry of body.entry || []) for (const ch of entry.changes || []) {
+    const msgs = (ch.value && ch.value.messages) || [];
+    for (const m of msgs) {
+      if (!m.id || waSeen.has(m.id)) continue;                 // تجاهل إعادة الإرسال من ميتا
+      waSeen.add(m.id); if (waSeen.size > 500) waSeen.clear();
+      const to = m.from;
+      waCall({ messaging_product: 'whatsapp', status: 'read', message_id: m.id }).catch(() => {});
+      if (limited('wa:' + to, 60, 10 * 60 * 1000)) continue;   // حد محاولات لكل زبون
+      let text = '', pickId = '';
+      if (m.type === 'text') text = (m.text && m.text.body || '').trim();
+      else if (m.type === 'interactive') {
+        const r = m.interactive.list_reply || m.interactive.button_reply || {};
+        pickId = r.id || ''; text = r.title || '';
+      } else { await waText(to, 'ابعت رسالتك كنص من فضلك 🙏'); continue; }
+      /* اختيار باقة (من القائمة أو برقمها) بيقدّم على أي حالة */
+      let plan = null;
+      if (pickId.indexOf('plan:') === 0) plan = PLANS.find(x => x.id === pickId.slice(5));
+      else if (/^\d+$/.test(text)) plan = PLANS[Number(text) - 1];
+      if (plan) { await waPickPlan(to, plan); continue; }
+      /* أوامر الرجوع للقائمة */
+      const low = text.replace(/\s+/g, '');
+      if (low === 'الغاء' || low === 'قائمة' || low === 'القائمة' || low === 'ابدأ' || low === 'مرحبا' || low === 'هلا') {
+        waSess.delete(to); await waShowPlans(to); continue;
+      }
+      /* جلسة شراء شغالة؟ الرسالة لازم تكون رسالة الدفع */
+      const s = waSess.get(to);
+      if (s && Date.now() - s.t < WA_SESS_TTL) {
+        const pl = PLANS.find(x => x.id === s.planId);
+        if (pl) { await waBuy(to, pl, text); continue; }
+      }
+      waSess.delete(to);
+      await waShowPlans(to);
+    }
+  }
+}
+
+/* ==========================================================================
    7) التفعيلات (أول تسجيل دخول) + تنبيهات الانتهاء + مراقبة الراوتر
    ========================================================================== */
 let acts = {};            // كل البطاقات اللي تفعّلت (بالذاكرة + محفوظة بالتخزين)
@@ -776,6 +909,29 @@ async function handle(req, res) {
     return send(res, 200, { ok: true, first });
   }
 
+  /* --- واتساب webhook (Cloud API): تحقق GET + أحداث POST --- */
+  if (p === '/wa') {
+    if (!WA_ON) return send(res, 404, { ok: false });
+    if (req.method === 'GET') {
+      const q = u.searchParams;
+      if (q.get('hub.mode') === 'subscribe' && eq(q.get('hub.verify_token') || '', WA_VERIFY)) {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        return res.end(q.get('hub.challenge') || '');
+      }
+      return send(res, 403, { ok: false });
+    }
+    if (req.method === 'POST') {
+      const raw = await readBody(req);
+      if (WA_SECRET) {                                          // التحقق من توقيع ميتا إذا السر مضبوط
+        const sig = 'sha256=' + crypto.createHmac('sha256', WA_SECRET).update(raw).digest('hex');
+        if (!eq(req.headers['x-hub-signature-256'] || '', sig)) return send(res, 401, { ok: false });
+      }
+      send(res, 200, { ok: true });                             // نرد فوراً، والمعالجة بالخلفية
+      try { onWhatsApp(JSON.parse(raw)).catch(e => console.error('wa handler', e)); } catch (e) { console.error('wa parse', e.message); }
+      return;
+    }
+  }
+
   /* --- تيليجرام webhook --- */
   if (p === '/tg' && req.method === 'POST') {
     if (!TG_TOKEN || !eq(req.headers['x-telegram-bot-api-secret-token'] || '', TG_SECRET)) return send(res, 401, { ok: false });
@@ -826,5 +982,6 @@ async function handle(req, res) {
     handle(req, res).catch(e => { console.error(e); if (!res.headersSent) send(res, 500, { ok: false, error: 'خطأ بالسيرفر' }); });
   }).listen(PORT, () => console.log('Server on', PORT));
   setupTelegram();
+  console.log('WhatsApp:', WA_ON ? 'مفعّلة (Cloud API)' : 'غير مفعّلة (ناقص متغيرات WHATSAPP_*)');
   setInterval(() => tick().catch(e => console.error('tick', e.message)), TICK_MS).unref();
 })();
