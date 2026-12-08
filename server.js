@@ -1,6 +1,6 @@
 'use strict';
 /* ==========================================================================
-   WESAM TECH - سيرفر الهوتسبت (النسخة النهائية)
+   WESAM NET 🐦‍🔥 (R) - سيرفر الهوتسبت (النسخة النهائية)
    --------------------------------------------------------------------------
    شو بيعمل هاد الملف؟
    1) بيتحقق من رسالة الدفع (Jawwal Pay) وبيبيع بطاقة من المخزون.
@@ -379,7 +379,7 @@ async function stockText() {
   return lines.join('\n');
 }
 async function showMenu(chat) {
-  await say(chat, '✦ ━━━━━ <b>WESAM TECH</b> ━━━━━ ✦\n🏠 <b>القائمة الرئيسية</b>\n\n📦 <b>مخزون البطاقات:</b>\n' + await stockText() + '\n\n👇 اختر من الأزرار', KB_MAIN);
+  await say(chat, '✦ ━━━━━ <b>WESAM NET 🐦‍🔥 (R)</b> ━━━━━ ✦\n🏠 <b>القائمة الرئيسية</b>\n\n📦 <b>مخزون البطاقات:</b>\n' + await stockText() + '\n\n👇 اختر من الأزرار', KB_MAIN);
 }
 
 /* عرض البطاقات المتاحة مع الباسوردات */
@@ -572,12 +572,12 @@ async function waShowPlans(to) {
     messaging_product: 'whatsapp', to, type: 'interactive',
     interactive: {
       type: 'list',
-      body: { text: 'أهلاً بك في WESAM TECH 🌐\nاختر باقة النت اللي بدك تشتريها:' },
+      body: { text: 'أهلاً بك في WESAM NET 🐦‍🔥 (R) 🌐\nاختر باقة النت اللي بدك تشتريها:' },
       action: { button: 'عرض الباقات', sections: [{ title: 'باقات النت', rows }] }
     }
   });
   if (j) return;
-  let t = 'أهلاً بك في WESAM TECH 🌐\nاختر باقة النت — رد برقم الباقة:\n';
+  let t = 'أهلاً بك في WESAM NET 🐦‍🔥 (R) 🌐\nاختر باقة النت — رد برقم الباقة:\n';
   PLANS.forEach((pl, i) => { t += (i + 1) + ') ' + pl.name + ' — ' + pl.price + ' شيكل\n'; });
   await waText(to, t.trim());
 }
@@ -620,7 +620,7 @@ async function waBuy(to, plan, message) {
     notify((left === 0 ? '🚨 <b>نفد مخزون باقة ' : '⚠️ <b>مخزون قليل: باقة ') + esc(plan.name) + '</b>\nالمتبقي: <b>' + left + '</b> بطاقة',
       { inline_keyboard: [[{ text: '➕ إضافة بطاقات لهذه الباقة', callback_data: 'a:' + plan.id }]] });
   }
-  return waText(to, '✅ تم الشراء بنجاح!\n📦 الباقة: ' + plan.name + '\n👤 اليوزر: ' + card.u + '\n🔑 الباسورد: ' + card.p + '\n\nاتصل بشبكة الواي فاي وسجّل دخول بهاي البيانات.\nشكراً لثقتك بـ WESAM TECH 🙏');
+  return waText(to, '✅ تم الشراء بنجاح!\n📦 الباقة: ' + plan.name + '\n👤 اليوزر: ' + card.u + '\n🔑 الباسورد: ' + card.p + '\n\nاتصل بشبكة الواي فاي وسجّل دخول بهاي البيانات.\nشكراً لثقتك بـ WESAM NET 🐦‍🔥 (R) 🙏');
 }
 /* معالجة أحداث واتساب الواصلة من الـ webhook */
 async function onWhatsApp(body) {
