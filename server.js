@@ -30,6 +30,8 @@ const INCOMING_SECRET = process.env.INCOMING_SECRET || '';     // سر تطبي�
 const RECEIPT_MAX_AGE_MIN = Number(process.env.RECEIPT_MAX_AGE_MIN || 30);
 const HASH_TTL_SEC = 60 * 60 * 24 * 30;                        // رسالة الدفع المستخدمة ما بتنقبل 30 يوم
 const DUP_WINDOW_SEC = 10 * 60;                                 // حظر إعادة الشراء بنفس رسالة الدفع خلال 10 دقائق (طلب وسام 2026-12-10)
+const SEEN_TTL_SEC = 60 * 60;                                   // تذكّر رسالة الدفع المستخدمة ساعة وحدة: بعد الـ10 دقائق وخلال الساعة الشراء بده موافقة وسام
+const PEND_TTL_MS = 30 * 60 * 1000;                             // طلب الموافقة بينتهي إذا وسام ما رد خلال 30 دقيقة
 
 const TG_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';         // توكن بوت تيليجرام
 const OWNERS = String(process.env.TELEGRAM_CHAT_ID || '')      // رقمك (ممكن أكتر من رقم بفاصلة)
@@ -77,7 +79,7 @@ const PLANS = [
 class FileStore {
   constructor(file) {
     this.f = file;
-    this.db = { stock: {}, hashes: {}, sales: [], receipts: {}, h: {} };
+    this.db = { stock: {}, hashes: {}, sales: [], receipts: {}, h: {}, seen: {}, pend: {}, pendHash: {} };
     try { Object.assign(this.db, JSON.parse(fs.readFileSync(file, 'utf8'))); } catch (e) {}
   }
   _save() {
@@ -103,6 +105,17 @@ class FileStore {
     this.db.hashes[h] = now + ttl * 1000; this._save(); return true;
   }
   async releaseHash(h) { delete this.db.hashes[h]; this._save(); }
+  /* تذكّر رسائل الدفع المستخدمة (ساعة): القيمة وقت أول استخدام */
+  async seenGet(h) { const e = (this.db.seen || {})[h]; return (e && e.exp > Date.now()) ? e.t : null; }
+  async seenSet(h, t, ttl) { (this.db.seen = this.db.seen || {})[h] = { t, exp: Date.now() + ttl * 1000 }; this._save(); }
+  /* طلبات شراء بانتظار موافقة وسام */
+  async putPend(id, o) { (this.db.pend = this.db.pend || {})[id] = o; (this.db.pendHash = this.db.pendHash || {})[o.hash] = id; this._save(); }
+  async getPend(id) { return (this.db.pend || {})[id] || null; }
+  async savePend(o) { (this.db.pend = this.db.pend || {})[o.id] = o; this._save(); }
+  async delPend(id) { const o = (this.db.pend || {})[id]; if (o && this.db.pendHash) delete this.db.pendHash[o.hash]; if (this.db.pend) delete this.db.pend[id]; this._save(); }
+  async delPendHash(h) { if (this.db.pendHash) { delete this.db.pendHash[h]; this._save(); } }
+  async pendByHash(h) { return (this.db.pendHash || {})[h] || null; }
+  async listPend() { return Object.values(this.db.pend || {}); }
   /* سجل المبيعات */
   async addSale(s) { this.db.sales.unshift(s); if (this.db.sales.length > 1000) this.db.sales.length = 1000; this._save(); }
   async sales(n) { return this.db.sales.slice(0, n); }
@@ -147,6 +160,15 @@ class RedisStore {
   }
   async claimHash(h, ttl) { return (await this.cmd(['SET', 'hash:' + h, '1', 'NX', 'EX', ttl])) === 'OK'; }
   async releaseHash(h) { await this.cmd(['DEL', 'hash:' + h]); }
+  async seenGet(h) { const v = await this.cmd(['GET', 'seen:' + h]); return v ? Number(v) : null; }
+  async seenSet(h, t, ttl) { await this.cmd(['SET', 'seen:' + h, String(t), 'EX', ttl]); }
+  async putPend(id, o) { await this.cmd(['SET', 'pend:' + id, JSON.stringify(o)]); await this.cmd(['SET', 'pendhash:' + o.hash, id]); await this.cmd(['SADD', 'pendids', id]); }
+  async getPend(id) { const v = await this.cmd(['GET', 'pend:' + id]); return v ? JSON.parse(v) : null; }
+  async savePend(o) { await this.cmd(['SET', 'pend:' + o.id, JSON.stringify(o)]); }
+  async delPend(id) { const o = await this.getPend(id); if (o) await this.cmd(['DEL', 'pendhash:' + o.hash]); await this.cmd(['DEL', 'pend:' + id]); await this.cmd(['SREM', 'pendids', id]); }
+  async delPendHash(h) { await this.cmd(['DEL', 'pendhash:' + h]); }
+  async pendByHash(h) { return (await this.cmd(['GET', 'pendhash:' + h])) || null; }
+  async listPend() { const ids = (await this.cmd(['SMEMBERS', 'pendids'])) || []; const out = []; for (const id of ids) { const o = await this.getPend(id); if (o) out.push(o); else await this.cmd(['SREM', 'pendids', id]); } return out; }
   async addSale(s) { await this.cmd(['LPUSH', 'sales', JSON.stringify(s)]); await this.cmd(['LTRIM', 'sales', 0, 999]); }
   async sales(n) { return ((await this.cmd(['LRANGE', 'sales', 0, n - 1])) || []).map(x => JSON.parse(x)); }
   async addReceipt(k, o) { await this.cmd(['RPUSH', 'rcpt:' + k, JSON.stringify(o)]); await this.cmd(['EXPIRE', 'rcpt:' + k, 86400]); }
@@ -450,6 +472,8 @@ function statusText() {
 const pending = new Map();
 
 async function onCallback(chat, data) {
+  if (data.startsWith('ok:')) return decidePend(chat, data.slice(3), true);
+  if (data.startsWith('no:')) return decidePend(chat, data.slice(3), false);
   if (data === 'menu') { pending.delete(chat); return showMenu(chat); }
   if (data === 'cards') return say(chat, '📦 اختر القسم:', kbPlans('c:', true));
   if (data.startsWith('c:')) return showCards(chat, data.slice(2));
@@ -605,18 +629,21 @@ async function waBuy(to, plan, message) {
     waSess.delete(to);
     return waText(to, 'نفدت بطاقات هذه الباقة حالياً 😔\nاكتب «قائمة» لاختيار باقة ثانية.');
   }
-  /* حظر تكرار نفس رسالة الدفع خلال 10 دقائق من أول استخدام */
-  const hash = smsDupHash(message);
-  if (!(await store.claimHash(hash, DUP_WINDOW_SEC))) {
+  /* أمان تكرار رسالة الدفع: حظر 10 دقائق، وبعدها وخلال ساعة موافقة وسام */
+  const gate = await dupGate({ message, plan, channel: 'wa', to, amount: sms.amount, balance: sms.balance });
+  if (gate.action === 'block') {
     notify('⚠️ <b>محاولة شراء واتساب برسالة مكررة (محظورة)</b>\n📦 ' + esc(plan.name) + '\n📱 الزبون: <code>' + esc(to) + '</code>\n<code>' + esc(normalize(message).slice(0, 200)) + '</code>');
     return waText(to, 'عذرا حدث خطأ، تواصل مع وسام');
   }
+  if (gate.action === 'wait') { waSess.delete(to); return waText(to, 'يرجى الانتظار لحظات يتم تجهيز بطاقتك'); }
+  const hash = gate.hash;
   /* سحب البطاقة من المخزون (ذرّي: مستحيل تنباع مرتين) */
   const raw = await store.pop(plan.id);
   if (!raw) { await store.releaseHash(hash); waSess.delete(to); return waText(to, 'نفدت بطاقات هذه الباقة حالياً 😔\nاكتب «قائمة» لاختيار باقة ثانية.'); }
   const card = JSON.parse(raw);
   await store.addSale({ t: Date.now(), plan: plan.name, price: plan.price, balance: sms.balance, user: card.u, pass: card.p,
                         msg: normalize(message).slice(0, 300), ip: 'واتساب ' + to, receipt: false });
+  await markUsed(hash);
   waSess.delete(to);
   /* إشعارات تيليجرام: البيعة + تحذير المخزون (زي بيعات الويب بالضبط) */
   const left = await store.count(plan.id);
@@ -633,6 +660,91 @@ async function waBuy(to, plan, message) {
   }
   return waText(to, '✅ تم الشراء بنجاح!\n📦 الباقة: ' + plan.name + '\n👤 اليوزر: ' + card.u + '\n🔑 الباسورد: ' + card.p + '\n\nاتصل بشبكة الواي فاي وسجّل دخول بهاي البيانات.\nشكراً لثقتك بـ WESAM NET 🐦‍🔥 (R) 🙏');
 }
+/* ==========================================================================
+   أمان الشراء: نفس رسالة الدفع
+   - أول استخدام: بطاقة فورية
+   - تكرار خلال 10 دقائق: حظر + «عذرا حدث خطأ، تواصل مع وسام»
+   - تكرار بعد 10 دقائق وخلال ساعة من آخر استخدام ناجح: انتظار موافقة وسام
+   ========================================================================== */
+async function dupGate(o) {
+  const hash = smsDupHash(o.message);
+  const existId = await store.pendByHash(hash);
+  if (existId) { const p = await store.getPend(existId); if (p && p.status === 'wait') return { action: 'wait', id: existId }; }
+  if (!(await store.claimHash(hash, DUP_WINDOW_SEC))) {
+    const eid = await store.pendByHash(hash);
+    if (eid) { const p = await store.getPend(eid); if (p && p.status === 'wait') return { action: 'wait', id: eid }; }
+    return { action: 'block', hash };
+  }
+  const seen = await store.seenGet(hash);
+  if (seen) {
+    await store.releaseHash(hash);   // ما منحظر أثناء الانتظار؛ طلب الموافقة نفسه بيمنع التكرار
+    const id = crypto.randomBytes(6).toString('hex');
+    const pend = { id, hash, planId: o.plan.id, planName: o.plan.name, price: o.plan.price,
+      channel: o.channel, to: o.to || '', ip: o.ip || '', msg: normalize(o.message).slice(0, 300),
+      amount: o.amount, balance: o.balance, firstUse: seen, t: Date.now(),
+      exp: Date.now() + PEND_TTL_MS, status: 'wait', card: null, decidedAt: 0 };
+    await store.putPend(id, pend);
+    notify('🟡 <b>طلب شراء برسالة دفع مستخدمة من قبل — بده موافقتك</b>\n━━━━━━━━━━\n' +
+      '📦 الباقة: ' + esc(pend.planName) + ' (' + pend.price + ' شيكل)\n' +
+      (pend.channel === 'wa' ? '📱 القناة: واتساب — الزبون: <code>' + esc(pend.to) + '</code>\n'
+                             : '🌐 القناة: صفحة الشبكة — IP: ' + esc(pend.ip) + '\n') +
+      '💳 رسالة الدفع:\n<code>' + esc(pend.msg) + '</code>\n' +
+      '💵 رصيد الزبون بعد الدفع: ' + Number(pend.balance).toFixed(2) + ' ILS\n' +
+      '🕐 أول استخدام للرسالة: ' + fmtDT(pend.firstUse) + '\n' +
+      '⏳ إذا ما رديت خلال 30 دقيقة بينتهي الطلب لحاله.\n' +
+      'تأكد إن التحويلة وصلتك فعلاً قبل ما توافق.',
+      { inline_keyboard: [[{ text: '✅ موافق', callback_data: 'ok:' + id }, { text: '❌ رفض', callback_data: 'no:' + id }]] });
+    return { action: 'wait', id };
+  }
+  return { action: 'go', hash };
+}
+/* بعد كل بيعة ناجحة: جدّد تذكّر الرسالة ساعة من هلقيت */
+async function markUsed(hash) { await store.seenSet(hash, Date.now(), SEEN_TTL_SEC); }
+/* قرار وسام على طلب معلّق (من أزرار تيليجرام) */
+async function decidePend(chat, id, approve) {
+  const pend = await store.getPend(id);
+  if (!pend || pend.status !== 'wait') return say(chat, '⚠️ هالطلب ما عاد موجود أو انتهى.');
+  const pl = PLANS.find(x => x.id === pend.planId);
+  if (!approve) {
+    pend.status = 'no'; pend.decidedAt = Date.now();
+    await store.savePend(pend); await store.delPendHash(pend.hash);
+    await store.claimHash(pend.hash, DUP_WINDOW_SEC);   // حظر إعادة المحاولة 10 دقائق
+    if (pend.channel === 'wa') await waText(pend.to, 'عذرا حدث خطأ، تواصل مع وسام');
+    return say(chat, '❌ رفضت طلب شراء باقة <b>' + esc(pend.planName) + '</b> — الزبون وصله «عذرا حدث خطأ، تواصل مع وسام».');
+  }
+  const raw = await store.pop(pend.planId);
+  if (!raw) return say(chat, '🚨 وافقت بس مخزون باقة <b>' + esc(pend.planName) + '</b> فاضي! ضيف بطاقات وارجع اضغط موافق — الزبون لسا بيستنى.');
+  const card = JSON.parse(raw);
+  pend.status = 'ok'; pend.card = card; pend.decidedAt = Date.now();
+  await store.savePend(pend); await store.delPendHash(pend.hash);
+  await store.claimHash(pend.hash, DUP_WINDOW_SEC);
+  await markUsed(pend.hash);
+  await store.addSale({ t: Date.now(), plan: pend.planName, price: pend.price, balance: pend.balance,
+    user: card.u, pass: card.p, msg: pend.msg, ip: pend.channel === 'wa' ? 'واتساب ' + pend.to : pend.ip, receipt: false });
+  if (pend.channel === 'wa')
+    await waText(pend.to, '✅ تم الشراء بنجاح!\n📦 الباقة: ' + pend.planName + '\n👤 اليوزر: ' + card.u + '\n🔑 الباسورد: ' + card.p + '\n\nاتصل بشبكة الواي فاي وسجّل دخول بهاي البيانات.\nشكراً لثقتك بنا 🙏');
+  const left = await store.count(pend.planId);
+  if (left <= LOW_STOCK) notify((left === 0 ? '🚨 <b>نفد مخزون باقة ' : '⚠️ <b>مخزون قليل: باقة ') + esc(pend.planName) + '</b>\nالمتبقي: <b>' + left + '</b> بطاقة',
+    { inline_keyboard: [[{ text: '➕ إضافة بطاقات لهذه الباقة', callback_data: 'a:' + pend.planId }]] });
+  return say(chat, '✅ وافقت — انبعتت بطاقة باقة <b>' + esc(pend.planName) + '</b> للزبون.\n👤 اليوزر: <code>' + esc(card.u) + '</code>\n🔑 الباسورد: <code>' + esc(card.p) + '</code>');
+}
+/* إنهاء الطلبات المعلّقة اللي خلصت مهلتها + تنظيف القديمة */
+async function sweepPend() {
+  const now = Date.now();
+  for (const pend of await store.listPend()) {
+    if (pend.status === 'wait' && pend.exp <= now) {
+      pend.status = 'expired'; pend.decidedAt = now;
+      await store.savePend(pend); await store.delPendHash(pend.hash);
+      if (pend.channel === 'wa') await waText(pend.to, 'عذرا حدث خطأ، تواصل مع وسام');
+      notify('⌛ <b>انتهت مهلة طلب موافقة بدون رد</b>\n📦 ' + esc(pend.planName) + ' — ' +
+        (pend.channel === 'wa' ? 'واتساب <code>' + esc(pend.to) + '</code>' : 'صفحة الشبكة') +
+        '\nالزبون وصله «عذرا حدث خطأ، تواصل مع وسام».');
+    } else if (pend.status !== 'wait' && pend.decidedAt && now - pend.decidedAt > 10 * 60000) {
+      await store.delPend(pend.id);
+    }
+  }
+}
+
 /* معالجة أحداث واتساب الواصلة من الـ webhook */
 async function onWhatsApp(body) {
   for (const entry of body.entry || []) for (const ch of entry.changes || []) {
@@ -717,6 +829,7 @@ async function onLogin(user, mac, cip, device) {
 /* فحص دوري: قرب انتهاء البطاقات + انتهاؤها + انقطاع الراوتر */
 async function tick() {
   const now = Date.now();
+  try { await sweepPend(); } catch (e) { console.error('sweepPend', e.message); }
   for (const rec of Object.values(acts)) {
     if (!rec.exp || rec.done) continue;
     const left = rec.exp - now; let changed = false;
@@ -801,12 +914,15 @@ async function handle(req, res) {
     if ((await store.count(plan.id)) === 0)
       return send(res, 409, { ok: false, error: 'نفدت بطاقات هذه الباقة حالياً، تواصل مع وسام' });
 
-    /* (ب) حظر تكرار نفس رسالة الدفع خلال 10 دقائق من أول استخدام */
-    const hash = smsDupHash(b.message);
-    if (!(await store.claimHash(hash, DUP_WINDOW_SEC))) {
+    /* (ب) أمان تكرار رسالة الدفع: حظر 10 دقائق، وبعدها وخلال ساعة موافقة وسام */
+    const gate = await dupGate({ message: b.message, plan, channel: 'portal', ip, amount: sms.amount, balance: sms.balance });
+    if (gate.action === 'block') {
       notify('⚠️ <b>محاولة شراء برسالة مكررة (محظورة)</b>\n📦 ' + esc(plan.name) + '\n🌐 ' + esc(ip) + '\n<code>' + esc(normalize(b.message).slice(0, 200)) + '</code>');
       return send(res, 409, { ok: false, error: 'عذرا حدث خطأ، تواصل مع وسام' });
     }
+    if (gate.action === 'wait')
+      return send(res, 200, { ok: false, pending: true, id: gate.id, error: 'يرجى الانتظار لحظات يتم تجهيز بطاقتك' });
+    const hash = gate.hash;
 
     /* (ج) تأكيد الاستلام من جوالك (إذا مفعّل REQUIRE_RECEIPT) */
     let receipt = null;
@@ -829,6 +945,7 @@ async function handle(req, res) {
     const card = JSON.parse(raw);
     await store.addSale({ t: Date.now(), plan: plan.name, price: plan.price, balance: sms.balance, user: card.u, pass: card.p,
                           msg: normalize(b.message).slice(0, 300), ip, receipt: !!receipt });
+    await markUsed(hash);
 
     /* (هـ) إشعارات تيليجرام: البيعة + تحذير المخزون */
     const left = await store.count(plan.id);
@@ -845,6 +962,15 @@ async function handle(req, res) {
         { inline_keyboard: [[{ text: '➕ إضافة بطاقات لهذه الباقة', callback_data: 'a:' + plan.id }]] });
     }
     return send(res, 200, { ok: true, plan: plan.name, username: card.u, password: card.p });
+  }
+
+  /* حالة طلب شراء بانتظار موافقة وسام (صفحة الشبكة بتسأل كل كم ثانية) */
+  if (p === '/api/buy/status' && req.method === 'GET') {
+    const pend = await store.getPend(u.searchParams.get('id') || '');
+    if (!pend) return send(res, 200, { ok: false, status: 'gone', error: 'عذرا حدث خطأ، تواصل مع وسام' });
+    if (pend.status === 'wait') return send(res, 200, { ok: false, status: 'wait', error: 'يرجى الانتظار لحظات يتم تجهيز بطاقتك' });
+    if (pend.status === 'ok') return send(res, 200, { ok: true, status: 'ok', plan: pend.planName, username: pend.card.u, password: pend.card.p });
+    return send(res, 200, { ok: false, status: pend.status, error: 'عذرا حدث خطأ، تواصل مع وسام' });
   }
 
   /* --- webhook: إشعار استلام الدفعة من جوالك (آيفون: Shortcuts / أندرويد: SMS Forwarder) ---
