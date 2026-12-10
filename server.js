@@ -29,6 +29,7 @@ const REQUIRE_RECEIPT = false; // ملغي نهائياً بطلب وسام (202
 const INCOMING_SECRET = process.env.INCOMING_SECRET || '';     // سر تطبيق SMS Forwarder (إشعار الاستلام)
 const RECEIPT_MAX_AGE_MIN = Number(process.env.RECEIPT_MAX_AGE_MIN || 30);
 const HASH_TTL_SEC = 60 * 60 * 24 * 30;                        // رسالة الدفع المستخدمة ما بتنقبل 30 يوم
+const DUP_WINDOW_SEC = 10 * 60;                                 // حظر إعادة الشراء بنفس رسالة الدفع خلال 10 دقائق (طلب وسام 2026-12-10)
 
 const TG_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';         // توكن بوت تيليجرام
 const OWNERS = String(process.env.TELEGRAM_CHAT_ID || '')      // رقمك (ممكن أكتر من رقم بفاصلة)
@@ -225,6 +226,10 @@ function normalize(s) {
     .replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')           // رموز اتجاه مخفية
     .replace(/\u066b/g, '.').replace(/\u066c/g, ',')
     .replace(/\s+/g, ' ').trim();
+}
+/* بصمة رسالة الدفع لحظر تكرار نفس الرسالة خلال نافذة زمنية قصيرة */
+function smsDupHash(message) {
+  return 'dup10:' + crypto.createHash('sha256').update(normalize(message)).digest('hex');
 }
 const SMS_RE = /تم\s*تحويل\s*ILS\s*([\d,]+(?:\.\d+)?)\s*(?:الى|إلى|الي)\s*\+?(\d{9,15})\s*رصيدك\s*الحالي\s*ILS\s*([\d,]+(?:\.\d+)?)/i;
 function num(x) { return parseFloat(String(x).replace(/,/g, '')); }
@@ -600,9 +605,15 @@ async function waBuy(to, plan, message) {
     waSess.delete(to);
     return waText(to, 'نفدت بطاقات هذه الباقة حالياً 😔\nاكتب «قائمة» لاختيار باقة ثانية.');
   }
+  /* حظر تكرار نفس رسالة الدفع خلال 10 دقائق من أول استخدام */
+  const hash = smsDupHash(message);
+  if (!(await store.claimHash(hash, DUP_WINDOW_SEC))) {
+    notify('⚠️ <b>محاولة شراء واتساب برسالة مكررة (محظورة)</b>\n📦 ' + esc(plan.name) + '\n📱 الزبون: <code>' + esc(to) + '</code>\n<code>' + esc(normalize(message).slice(0, 200)) + '</code>');
+    return waText(to, 'عذرا حدث خطأ، تواصل مع وسام');
+  }
   /* سحب البطاقة من المخزون (ذرّي: مستحيل تنباع مرتين) */
   const raw = await store.pop(plan.id);
-  if (!raw) { waSess.delete(to); return waText(to, 'نفدت بطاقات هذه الباقة حالياً 😔\nاكتب «قائمة» لاختيار باقة ثانية.'); }
+  if (!raw) { await store.releaseHash(hash); waSess.delete(to); return waText(to, 'نفدت بطاقات هذه الباقة حالياً 😔\nاكتب «قائمة» لاختيار باقة ثانية.'); }
   const card = JSON.parse(raw);
   await store.addSale({ t: Date.now(), plan: plan.name, price: plan.price, balance: sms.balance, user: card.u, pass: card.p,
                         msg: normalize(message).slice(0, 300), ip: 'واتساب ' + to, receipt: false });
@@ -790,12 +801,12 @@ async function handle(req, res) {
     if ((await store.count(plan.id)) === 0)
       return send(res, 409, { ok: false, error: 'نفدت بطاقات هذه الباقة حالياً، تواصل مع وسام' });
 
-    /* (ب) منع تكرار نفس الرسالة */
-    /*const hash = crypto.createHash('sha256').update(sms.amount.toFixed(2) + '|' + sms.to + '|' + sms.balance.toFixed(2)).digest('hex');
-    if (!(await store.claimHash(hash, HASH_TTL_SEC))) {
-      notify('⚠️ <b>محاولة شراء برسالة مكررة</b>\n📦 ' + esc(plan.name) + '\n🌐 ' + esc(ip) + '\n<code>' + esc(normalize(b.message).slice(0, 200)) + '</code>');
-      return send(res, 409, { ok: false, error: 'هذه الرسالة مستخدمة من قبل' });
-    }*/
+    /* (ب) حظر تكرار نفس رسالة الدفع خلال 10 دقائق من أول استخدام */
+    const hash = smsDupHash(b.message);
+    if (!(await store.claimHash(hash, DUP_WINDOW_SEC))) {
+      notify('⚠️ <b>محاولة شراء برسالة مكررة (محظورة)</b>\n📦 ' + esc(plan.name) + '\n🌐 ' + esc(ip) + '\n<code>' + esc(normalize(b.message).slice(0, 200)) + '</code>');
+      return send(res, 409, { ok: false, error: 'عذرا حدث خطأ، تواصل مع وسام' });
+    }
 
     /* (ج) تأكيد الاستلام من جوالك (إذا مفعّل REQUIRE_RECEIPT) */
     let receipt = null;
