@@ -401,8 +401,23 @@ async function waNotify(to, text, markup) {
     const j = await waCall({ messaging_product: 'whatsapp', to, type: 'interactive',
       interactive: { type: 'button', body: { text: body }, action: { buttons: btns.slice(0, 3) } } });
     if (j) return;
+    /* نافذة الـ24 ساعة مسكّرة: قالب موافقة معتمد، وحمولة الزر = نفس ok:/no: */
+    const okId = (btns.find(b => b.reply.id.indexOf('ok:') === 0) || {}).reply;
+    const noId = (btns.find(b => b.reply.id.indexOf('no:') === 0) || {}).reply;
+    const comps = [{ type: 'body', parameters: [{ type: 'text', text: body.replace(/\s+/g, ' ').slice(0, 900) }] }];
+    if (okId) comps.push({ type: 'button', sub_type: 'quick_reply', index: '0', parameters: [{ type: 'payload', payload: okId.id }] });
+    if (noId) comps.push({ type: 'button', sub_type: 'quick_reply', index: '1', parameters: [{ type: 'payload', payload: noId.id }] });
+    const t = await waCall({ messaging_product: 'whatsapp', to, type: 'template',
+      template: { name: 'wesam_admin_approval', language: { code: 'ar' }, components: comps } });
+    if (t) return;
+    return waText(to, body);
   }
-  await waText(to, body);
+  const j2 = await waText(to, body);
+  if (j2) return;
+  /* نافذة الـ24 ساعة مسكّرة: قالب تنبيه معتمد بيوصّل بأي وقت */
+  await waCall({ messaging_product: 'whatsapp', to, type: 'template',
+    template: { name: 'wesam_admin_alert', language: { code: 'ar' },
+      components: [{ type: 'body', parameters: [{ type: 'text', text: body.replace(/\s+/g, ' ').slice(0, 900) }] }] } });
 }
 
 /* الأزرار */
@@ -790,6 +805,9 @@ async function onWhatsApp(body) {
       else if (m.type === 'interactive') {
         const r = m.interactive.list_reply || m.interactive.button_reply || {};
         pickId = r.id || ''; text = r.title || '';
+      }
+      else if (m.type === 'button') {           /* زر قالب الموافقة: الحمولة ok:/no: */
+        pickId = (m.button && m.button.payload) || ''; text = (m.button && m.button.text) || '';
       } else { await waText(to, 'ابعت رسالتك كنص من فضلك 🙏'); continue; }
       /* أزرار موافقة/رفض وسام (إشعارات الأدمن واتساب) — بس من أرقامه الشخصية */
       if ((WA_ADMINS.includes(to) || WA_ADMINS.includes('970' + to.slice(-9)) || WA_ADMINS.includes('972' + to.slice(-9))) && /^(ok|no):/.test(pickId)) {
