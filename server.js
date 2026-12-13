@@ -45,6 +45,10 @@ const WA_VERIFY = process.env.WHATSAPP_VERIFY_TOKEN || '';     // كلمة تح�
 const WA_SECRET = process.env.WHATSAPP_APP_SECRET || '';       // سر تطبيق Meta: للتحقق من توقيع الرسائل (اختياري)
 const WA_API = process.env.WA_API || 'https://graph.facebook.com/v21.0';
 const WA_ON = !!(WA_TOKEN && WA_PHONE_ID && WA_VERIFY);        // قناة الواتساب بتشتغل بس إذا اكتملت متغيراتها
+/* أرقام وسام الشخصية لاستقبال الإشعارات واتساب (بدل تيليجرام، طلب 2026-12-13).
+   الصيغة دولية بدون + (زي ما بتوصل من ميتا). ممكن أكتر من رقم بفاصلة عبر ADMIN_WHATSAPP. */
+const WA_ADMINS = String(process.env.ADMIN_WHATSAPP || '970599747574')
+  .split(',').map(x => x.replace(/\D/g, '')).filter(Boolean);
 const LOW_STOCK = Number(process.env.LOW_STOCK || 3);          // نبّهني لما يضل هالعدد أو أقل بالباقة
 const WARN_MIN = Number(process.env.WARN_MIN || 10);           // نبّهني قبل انتهاء البطاقة بـ X دقيقة
 
@@ -373,8 +377,33 @@ async function say(chat, text, markup) {
     });
   }
 }
-/* إشعار لكل أصحاب البوت (إنت) */
-async function notify(text, markup) { for (const o of OWNERS) await say(o, text, markup); }
+/* إشعار لكل أصحاب البوت (إنت): تيليجرام + واتساب */
+async function notify(text, markup) {
+  for (const o of OWNERS) await say(o, text, markup);
+  if (WA_ON) for (const a of WA_ADMINS) await waNotify(a, text, markup);
+}
+/* تحويل تنسيق تيليجرام HTML لتنسيق واتساب */
+function waFmt(text) {
+  return String(text)
+    .replace(/<b>([\s\S]*?)<\/b>/g, '*$1*')
+    .replace(/<code>([\s\S]*?)<\/code>/g, '`$1`')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+}
+/* إشعار واتساب لوسام؛ أزرار الموافقة/الرفض بتتحول لأزرار رد واتساب بنفس callback_data */
+async function waNotify(to, text, markup) {
+  const btns = [];
+  const rows = (markup && markup.inline_keyboard) || [];
+  for (const row of rows) for (const b of row)
+    if (/^(ok|no):/.test(b.callback_data || '')) btns.push({ type: 'reply', reply: { id: b.callback_data, title: b.text.slice(0, 20) } });
+  const body = waFmt(text).slice(0, 4000);
+  if (btns.length) {
+    const j = await waCall({ messaging_product: 'whatsapp', to, type: 'interactive',
+      interactive: { type: 'button', body: { text: body }, action: { buttons: btns.slice(0, 3) } } });
+    if (j) return;
+  }
+  await waText(to, body);
+}
 
 /* الأزرار */
 const BTN_MENU = { text: '🏠 القائمة', callback_data: 'menu' };
@@ -701,19 +730,20 @@ async function dupGate(o) {
 /* بعد كل بيعة ناجحة: جدّد تذكّر الرسالة ساعة من هلقيت */
 async function markUsed(hash) { await store.seenSet(hash, Date.now(), SEEN_TTL_SEC); }
 /* قرار وسام على طلب معلّق (من أزرار تيليجرام) */
-async function decidePend(chat, id, approve) {
+async function decidePend(chat, id, approve, reply) {
+  reply = reply || ((t) => say(chat, t));
   const pend = await store.getPend(id);
-  if (!pend || pend.status !== 'wait') return say(chat, '⚠️ هالطلب ما عاد موجود أو انتهى.');
+  if (!pend || pend.status !== 'wait') return reply('⚠️ هالطلب ما عاد موجود أو انتهى.');
   const pl = PLANS.find(x => x.id === pend.planId);
   if (!approve) {
     pend.status = 'no'; pend.decidedAt = Date.now();
     await store.savePend(pend); await store.delPendHash(pend.hash);
     await store.claimHash(pend.hash, DUP_WINDOW_SEC);   // حظر إعادة المحاولة 10 دقائق
     if (pend.channel === 'wa') await waText(pend.to, 'عذرا حدث خطأ، تواصل مع وسام');
-    return say(chat, '❌ رفضت طلب شراء باقة <b>' + esc(pend.planName) + '</b> — الزبون وصله «عذرا حدث خطأ، تواصل مع وسام».');
+    return reply('❌ رفضت طلب شراء باقة <b>' + esc(pend.planName) + '</b> — الزبون وصله «عذرا حدث خطأ، تواصل مع وسام».');
   }
   const raw = await store.pop(pend.planId);
-  if (!raw) return say(chat, '🚨 وافقت بس مخزون باقة <b>' + esc(pend.planName) + '</b> فاضي! ضيف بطاقات وارجع اضغط موافق — الزبون لسا بيستنى.');
+  if (!raw) return reply('🚨 وافقت بس مخزون باقة <b>' + esc(pend.planName) + '</b> فاضي! ضيف بطاقات وارجع اضغط موافق — الزبون لسا بيستنى.');
   const card = JSON.parse(raw);
   pend.status = 'ok'; pend.card = card; pend.decidedAt = Date.now();
   await store.savePend(pend); await store.delPendHash(pend.hash);
@@ -726,7 +756,7 @@ async function decidePend(chat, id, approve) {
   const left = await store.count(pend.planId);
   if (left <= LOW_STOCK) notify((left === 0 ? '🚨 <b>نفد مخزون باقة ' : '⚠️ <b>مخزون قليل: باقة ') + esc(pend.planName) + '</b>\nالمتبقي: <b>' + left + '</b> بطاقة',
     { inline_keyboard: [[{ text: '➕ إضافة بطاقات لهذه الباقة', callback_data: 'a:' + pend.planId }]] });
-  return say(chat, '✅ وافقت — انبعتت بطاقة باقة <b>' + esc(pend.planName) + '</b> للزبون.\n👤 اليوزر: <code>' + esc(card.u) + '</code>\n🔑 الباسورد: <code>' + esc(card.p) + '</code>');
+  return reply('✅ وافقت — انبعتت بطاقة باقة <b>' + esc(pend.planName) + '</b> للزبون.\n👤 اليوزر: <code>' + esc(card.u) + '</code>\n🔑 الباسورد: <code>' + esc(card.p) + '</code>');
 }
 /* إنهاء الطلبات المعلّقة اللي خلصت مهلتها + تنظيف القديمة */
 async function sweepPend() {
@@ -761,6 +791,12 @@ async function onWhatsApp(body) {
         const r = m.interactive.list_reply || m.interactive.button_reply || {};
         pickId = r.id || ''; text = r.title || '';
       } else { await waText(to, 'ابعت رسالتك كنص من فضلك 🙏'); continue; }
+      /* أزرار موافقة/رفض وسام (إشعارات الأدمن واتساب) — بس من أرقامه الشخصية */
+      if ((WA_ADMINS.includes(to) || WA_ADMINS.includes('970' + to.slice(-9)) || WA_ADMINS.includes('972' + to.slice(-9))) && /^(ok|no):/.test(pickId)) {
+        await decidePend(null, pickId.slice(3), pickId.indexOf('ok:') === 0,
+          (t) => waText(to, waFmt(t)));
+        continue;
+      }
       /* اختيار باقة (من القائمة أو برقمها) بيقدّم على أي حالة */
       let plan = null;
       if (pickId.indexOf('plan:') === 0) plan = PLANS.find(x => x.id === pickId.slice(5));
