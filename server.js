@@ -369,6 +369,7 @@ function chunks(text, max) {
 }
 /* إرسال رسالة لشخص (الأزرار بتنحط على آخر جزء) */
 async function say(chat, text, markup) {
+  if (String(chat).indexOf('wa:') === 0) return waSay(String(chat).slice(3), text, markup);
   const parts = chunks(text, 3800);
   for (let i = 0; i < parts.length; i++) {
     await tg('sendMessage', {
@@ -418,6 +419,31 @@ async function waNotify(to, text, markup) {
   await waCall({ messaging_product: 'whatsapp', to, type: 'template',
     template: { name: 'wesam_admin_alert', language: { code: 'ar' },
       components: [{ type: 'body', parameters: [{ type: 'text', text: body.replace(/\s+/g, ' ').slice(0, 900) }] }] } });
+}
+
+/* هل هاد الرقم رقم وسام الشخصي؟ (بيقبل صيغة 970/972) */
+function isWaAdmin(to) {
+  return WA_ADMINS.includes(to) || WA_ADMINS.includes('970' + String(to).slice(-9)) || WA_ADMINS.includes('972' + String(to).slice(-9));
+}
+/* إرسال واجهة الإدارة واتساب: نفس نصوص وأزرار تيليجرام، الأزرار بتتحول لقائمة واتساب */
+async function waSay(to, text, markup) {
+  const body = waFmt(text).slice(0, 4000);
+  const btns = [];
+  for (const row of ((markup && markup.inline_keyboard) || []))
+    for (const b of row) if (b.callback_data) btns.push(b);
+  if (!btns.length) return waText(to, body);
+  if (btns.length <= 3) {
+    const j = await waCall({ messaging_product: 'whatsapp', to, type: 'interactive',
+      interactive: { type: 'button', body: { text: body },
+        action: { buttons: btns.map(b => ({ type: 'reply', reply: { id: b.callback_data, title: b.text.slice(0, 20) } })) } } });
+    if (j) return;
+  } else {
+    const j = await waCall({ messaging_product: 'whatsapp', to, type: 'interactive',
+      interactive: { type: 'list', body: { text: body },
+        action: { button: 'اختر', sections: [{ title: 'الإدارة', rows: btns.slice(0, 10).map(b => ({ id: b.callback_data, title: b.text.slice(0, 24) })) }] } } });
+    if (j) return;
+  }
+  return waText(to, body + '\n\n' + btns.map(b => '• ' + b.text).join('\n'));
 }
 
 /* الأزرار */
@@ -475,7 +501,7 @@ async function showDeleteList(chat, planId) {
   const cards = (await store.list(planId)).map(x => JSON.parse(x));
   if (!cards.length) return say(chat, '🗑 باقة <b>' + esc(pl.name) + '</b> فاضية — ما في بطاقات للحذف.', { inline_keyboard: [[BTN_MENU]] });
   const rows = [];
-  for (const c of cards.slice(0, 50)) {
+  for (const c of cards.slice(0, String(chat).indexOf('wa:') === 0 ? 8 : 50)) {
     const cb = 'x:' + planId + ':' + c.u;
     if (cb.length > 64) continue;   // حد تيليجرام لبيانات الزر — اليوزر الطويل بينحذف بالكتابة
     rows.push([{ text: '🗑 ' + c.u + (c.p !== c.u ? '  /  ' + c.p : ''), callback_data: cb }]);
@@ -483,7 +509,8 @@ async function showDeleteList(chat, planId) {
   rows.push([{ text: '✍️ حذف بيوزر مكتوب', callback_data: 'w:' + planId }]);
   rows.push([BTN_MENU]);
   let t = '🗑 <b>حذف من باقة ' + esc(pl.name) + '</b> — ' + cards.length + ' بطاقة بالمخزون\nاضغط 🗑 جنب البطاقة اللي بدك تحذفها:';
-  if (cards.length > 50) t += '\n(ظاهر أول 50 بطاقة بس)';
+  const cap = String(chat).indexOf('wa:') === 0 ? 8 : 50;
+  if (cards.length > cap) t += '\n(ظاهر أول ' + cap + ' بطاقات بس — احذف وبتتحدث القائمة)';
   return say(chat, t, { inline_keyboard: rows });
 }
 
@@ -809,10 +836,11 @@ async function onWhatsApp(body) {
       else if (m.type === 'button') {           /* زر قالب الموافقة: الحمولة ok:/no: */
         pickId = (m.button && m.button.payload) || ''; text = (m.button && m.button.text) || '';
       } else { await waText(to, 'ابعت رسالتك كنص من فضلك 🙏'); continue; }
-      /* أزرار موافقة/رفض وسام (إشعارات الأدمن واتساب) — بس من أرقامه الشخصية */
-      if ((WA_ADMINS.includes(to) || WA_ADMINS.includes('970' + to.slice(-9)) || WA_ADMINS.includes('972' + to.slice(-9))) && /^(ok|no):/.test(pickId)) {
-        await decidePend(null, pickId.slice(3), pickId.indexOf('ok:') === 0,
-          (t) => waText(to, waFmt(t)));
+      /* وسام نفسه: نفس واجهة إدارة تيليجرام كاملة على واتساب (قائمة/مخزون/بطاقات/إضافة/حذف/مبيعات/حالة) */
+      if (isWaAdmin(to)) {
+        const chat = 'wa:' + to;
+        if (pickId) await onCallback(chat, pickId);
+        else await onText(chat, text);
         continue;
       }
       /* اختيار باقة (من القائمة أو برقمها) بيقدّم على أي حالة */
