@@ -718,7 +718,9 @@ async function waBuy(to, plan, message) {
   const gate = await dupGate({ message, plan, channel: 'wa', to, amount: sms.amount, balance: sms.balance });
   if (gate.action === 'block') {
     await logEvent('buy_blocked', { plan: plan.name, price: plan.price, channel: 'wa', to, fp: null });
-    notify('⚠️ <b>محاولة شراء واتساب برسالة مكررة (محظورة)</b>\n📦 ' + esc(plan.name) + '\n📱 الزبون: <code>' + esc(to) + '</code>\n<code>' + esc(normalize(message).slice(0, 200)) + '</code>');
+    notify(eventText({ title: '⚠️ <b>محاولة شراء واتساب برسالة مكررة (محظورة)</b>', planName: plan.name, price: plan.price,
+      channelLine: '📱 القناة: واتساب — الزبون: <code>' + esc(to) + '</code>',
+      extra: ['💳 رسالة الدفع:\n<code>' + esc(normalize(message).slice(0, 200)) + '</code>'] }));
     return waText(to, 'عذرا حدث خطأ، تواصل مع وسام');
   }
   if (gate.action === 'wait') { waSess.delete(to); return waText(to, '⏳ جاري تجهيز بطاقتك، يرجى الانتظار لحظات...'); }
@@ -734,13 +736,10 @@ async function waBuy(to, plan, message) {
   waSess.delete(to);
   /* إشعارات تيليجرام: البيعة + تحذير المخزون (زي بيعات الويب بالضبط) */
   const left = await store.count(plan.id);
-  notify('💰 <b>بيعة جديدة</b> — شبكة ' + NET_NAME + '\n━━━━━━━━━━\n' +
-    '📦 الباقة: ' + esc(plan.name) + ' (' + plan.price + ' شيكل)\n' +
-    '👤 اليوزر: <code>' + esc(card.u) + '</code>\n' +
-    '🔑 الباسورد: <code>' + esc(card.p) + '</code>\n━━━━━━━━━━\n' +
-    '💳 رسالة الدفع:\n<code>' + esc(normalize(message).slice(0, 300)) + '</code>\n' +
-    '💵 رصيد الزبون بعد الدفع: ' + sms.balance.toFixed(2) + ' ILS\n' +
-    '📱 القناة: واتساب — الزبون: <code>' + esc(to) + '</code>\n🕐 ' + fmtDT(Date.now()));
+  notify(eventText({ title: '💰 <b>بيعة جديدة</b>', user: card.u, pass: card.p, planName: plan.name, price: plan.price,
+    channelLine: '📱 القناة: واتساب — الزبون: <code>' + esc(to) + '</code>', boughtAt: Date.now(), activatedAt: 0,
+    extra: ['💳 رسالة الدفع:\n<code>' + esc(normalize(message).slice(0, 300)) + '</code>',
+      '💵 رصيد الزبون بعد الدفع: ' + sms.balance.toFixed(2) + ' ILS'] }));
   if (left <= LOW_STOCK) {
     notify((left === 0 ? '🚨 <b>نفد مخزون باقة ' : '⚠️ <b>مخزون قليل: باقة ') + esc(plan.name) + '</b>\nالمتبقي: <b>' + left + '</b> بطاقة',
       { inline_keyboard: [[{ text: '➕ إضافة بطاقات لهذه الباقة', callback_data: 'a:' + plan.id }]] });
@@ -773,20 +772,18 @@ async function dupGate(o) {
     exp: Date.now() + PEND_TTL_MS, status: 'wait', card: null, decidedAt: 0 };
   await store.putPend(id, pend);
   await logEvent('buy_pending', { plan: pend.planName, price: pend.price, channel: pend.channel, to: pend.to, ip: pend.ip, mac: pend.mac, device: deviceLabel(pend.fp), fp: pend.fp, reason: pend.reason });
-  notify((seen ? '🟡 <b>طلب شراء برسالة دفع مستخدمة من قبل — بده موافقتك</b>'
-               : '🟡 <b>طلب شراء جديد — بده موافقتك</b>') + ' — شبكة ' + NET_NAME + '\n━━━━━━━━━━\n' +
-    '📦 الباقة: ' + esc(pend.planName) + ' (' + pend.price + ' شيكل)\n' +
-    (pend.channel === 'wa' ? '📱 القناة: واتساب — الزبون: <code>' + esc(pend.to) + '</code>\n'
-                           : '🌐 القناة: صفحة الشبكة — IP: ' + esc(pend.ip) + '\n') +
-    '💳 رسالة الدفع:\n<code>' + esc(pend.msg) + '</code>\n' +
-    '💵 رصيد الزبون بعد الدفع: ' + Number(pend.balance).toFixed(2) + ' ILS\n' +
-    (seen ? '🕐 أول استخدام للرسالة: ' + fmtDT(pend.firstUse) + '\n' : '') +
-    (pend.mac ? '📱 MAC: <code>' + esc(pend.mac) + '</code>\n' : '') +
-    (deviceLabel(pend.fp) ? '📱 الجهاز: ' + esc(deviceLabel(pend.fp)) + '\n' : '') +
-    fpText(pend.fp) +
-    '🕐 الوقت: ' + fmtDT(pend.t) + '\n' +
-    '⏳ الزبون بيستنى «جاري تجهيز بطاقتك» — إذا ما رديت خلال 30 دقيقة بينتهي الطلب لحاله.\n' +
-    'تأكد إن التحويلة وصلتك فعلاً قبل ما توافق.',
+  notify(eventText({ title: seen ? '🟡 <b>طلب شراء برسالة دفع مستخدمة من قبل — بده موافقتك</b>'
+                                 : '🟡 <b>طلب شراء جديد — بده موافقتك</b>',
+    cardLine: '👤 البطاقة: لسه ما تسلّمت — بانتظار موافقتك',
+    planName: pend.planName, price: pend.price,
+    channelLine: pend.channel === 'wa' ? '📱 القناة: واتساب — الزبون: <code>' + esc(pend.to) + '</code>' : '📱 القناة: صفحة الشبكة',
+    now: pend.t, boughtAt: pend.t, activatedAt: 0,
+    fp: pend.fp, ip: pend.channel === 'wa' ? '' : pend.ip, mac: pend.mac,
+    extra: ['💳 رسالة الدفع:\n<code>' + esc(pend.msg) + '</code>',
+      '💵 رصيد الزبون بعد الدفع: ' + Number(pend.balance).toFixed(2) + ' ILS',
+      seen ? '🕐 أول استخدام للرسالة: ' + fmtDT(pend.firstUse) : '',
+      '⏳ الزبون بيستنى «جاري تجهيز بطاقتك» — إذا ما رديت خلال 30 دقيقة بينتهي الطلب لحاله.',
+      'تأكد إن التحويلة وصلتك فعلاً قبل ما توافق.'] }),
     { inline_keyboard: [[{ text: '✅ موافق', callback_data: 'ok:' + id }, { text: '❌ رفض', callback_data: 'no:' + id }]] });
   return { action: 'wait', id };
 }
@@ -820,7 +817,10 @@ async function decidePend(chat, id, approve, reply) {
   const left = await store.count(pend.planId);
   if (left <= LOW_STOCK) notify((left === 0 ? '🚨 <b>نفد مخزون باقة ' : '⚠️ <b>مخزون قليل: باقة ') + esc(pend.planName) + '</b>\nالمتبقي: <b>' + left + '</b> بطاقة',
     { inline_keyboard: [[{ text: '➕ إضافة بطاقات لهذه الباقة', callback_data: 'a:' + pend.planId }]] });
-  return reply('✅ وافقت — انبعتت بطاقة باقة <b>' + esc(pend.planName) + '</b> للزبون.\n👤 اليوزر: <code>' + esc(card.u) + '</code>\n🔑 الباسورد: <code>' + esc(card.p) + '</code>');
+  return reply(eventText({ title: '✅ <b>وافقت — انبعتت البطاقة للزبون</b>', user: card.u, pass: card.p,
+    planName: pend.planName, price: pend.price,
+    channelLine: pend.channel === 'wa' ? '📱 القناة: واتساب — الزبون: <code>' + esc(pend.to) + '</code>' : '📱 القناة: صفحة الشبكة',
+    boughtAt: Date.now(), activatedAt: 0, fp: pend.fp, ip: pend.channel === 'wa' ? '' : pend.ip, mac: pend.mac }));
 }
 /* إنهاء الطلبات المعلّقة اللي خلصت مهلتها + تنظيف القديمة */
 async function sweepPend() {
@@ -980,6 +980,60 @@ function fpText(fp) {
   if (fp.ua) L.push('🧭 UA: <code>' + esc(fp.ua) + '</code>');
   return L.join('\n') + '\n';
 }
+/* ==========================================================================
+   تنسيق إشعارات تيليغرام المرتب بأقسام (طلب وسام 2026-12-17):
+   بطاقة/باقة/الآن/شراء/تفعيل/انتهاء، ثم قسم الجهاز، ثم بصمة/IP/MAC
+   ========================================================================== */
+function deviceSection(fp, fallback) {
+  const dev = deviceLabel(fp, fallback);
+  if (!fp && !dev) return '';
+  const ua = (fp && fp.ua) || '';
+  let model = '', os = '';
+  const m = ua.match(/Android\s*([\d.]*)[^;)]*;\s*([^;)]+)/i);
+  if (m) { os = 'أندرويد' + (m[1] ? ' ' + m[1] : ''); model = m[2].replace(/\s*Build\/.*$/i, '').trim(); }
+  else if (/iPhone/i.test(ua)) { model = 'iPhone'; const v = ua.match(/OS ([\d_]+)/); os = 'iOS' + (v ? ' ' + v[1].replace(/_/g, '.') : ''); }
+  else if (dev) model = dev.split(' · ')[0];
+  const browser = dev.indexOf(' · ') >= 0 ? dev.split(' · ')[1] : '';
+  const L = ['', '📱 <b>الجهاز</b>'];
+  const line1 = [model, os].filter(Boolean).join(' · ');
+  if (line1) L.push(esc(line1));
+  const line2 = [browser, fp && fp.screen ? 'شاشة ' + fp.screen : '',
+    fp && fp.cores ? fp.cores + ' نواة' : '', fp && fp.mem ? 'ذاكرة ~' + fp.mem + 'GB' : ''].filter(Boolean).join(' · ');
+  if (line2) L.push(esc(line2));
+  const line3 = [fp && fp.webgl ? 'GPU: ' + fp.webgl : '', fp && fp.conn ? 'اتصال ' + fp.conn : '',
+    fp && (fp.lang || fp.tz) ? [fp.lang, fp.tz].filter(Boolean).join(' / ') : ''].filter(Boolean).join(' · ');
+  if (line3) L.push(esc(line3));
+  return L.join('\n') + '\n';
+}
+/* وقت شراء البطاقة من سجل المبيعات + وقت أول تفعيل من acts (0 = غير معروف) */
+async function cardTimes(user) {
+  let boughtAt = 0;
+  try { for (const s of await store.sales(1000)) if (s.user === user) { boughtAt = s.t || 0; break; } } catch (e) {}
+  const act = acts[user];
+  return { boughtAt, activatedAt: act ? (act.t || 0) : 0 };
+}
+function eventText(o) {
+  const now = o.now || Date.now();
+  const L = [o.title + ' — شبكة ' + NET_NAME, '━━━━━━━━━━'];
+  if (o.cardLine) L.push(o.cardLine);
+  if (o.user) L.push('👤 البطاقة: <code>' + esc(o.user) + '</code>');
+  if (o.pass) L.push('🔑 الباسورد: <code>' + esc(o.pass) + '</code>');
+  if (o.planName) L.push('📦 الباقة: ' + esc(o.planName) + (o.price != null ? ' (' + o.price + ' شيكل)' : ''));
+  if (o.channelLine) L.push(o.channelLine);
+  L.push('🕐 الآن: ' + fmtDT(now));
+  L.push('🛒 شراء البطاقة: ' + (o.boughtAt ? fmtDT(o.boughtAt) : 'غير معروف'));
+  L.push('✅ تفعيل البطاقة: ' + (o.activatedAt ? fmtDT(o.activatedAt) : 'لسه ما تفعلت'));
+  if (o.exp) L.push('⏳ تنتهي: ' + fmtDT(o.exp) + (o.exp > now ? ' (باقي ' + fmtDur(o.exp - now) + ')' : ' (منتهية)'));
+  else if (o.noExp) L.push('♾ بدون تاريخ انتهاء');
+  (o.extra || []).forEach(x => { if (x) L.push(x); });
+  let t = L.join('\n') + '\n' + deviceSection(o.fp, o.dev);
+  const tail = [];
+  if (o.fp && o.fp.fpId) tail.push('🧬 البصمة: <code>' + esc(o.fp.fpId) + '</code>');
+  if (o.ip) tail.push('🌐 IP: <code>' + esc(o.ip) + '</code>');
+  if (o.mac) tail.push('🔌 MAC: <code>' + esc(o.mac) + '</code>');
+  if (tail.length) t += '\n' + tail.join('\n');
+  return t;
+}
 /* حفظ حدث بالسجل التاريخي (ما بيوقف الشراء/الدخول لو فشل الحفظ) */
 async function logEvent(type, o) {
   const e = Object.assign({ t: Date.now(), net: NET_NAME, type }, o || {});
@@ -1013,18 +1067,12 @@ async function onLogin(user, mac, cip, device, fp, source) {
   await logEvent('login', { user, plan: rec.planName, mac: mac || '', ip: cip || '',
                             device: dev, fp: fp || null, source: source || '', first: !!first });
   if (!shouldNotifyLogin(user, !!fp)) return first;   // نفس الدخول وصل من مصدر ثاني (بورتال + راوتر)
-  notify((first ? '🟢 <b>تم تفعيل بطاقة (أول تسجيل دخول)</b>' : '🔵 <b>تسجيل دخول</b>') +
-    ' — شبكة ' + NET_NAME + '\n━━━━━━━━━━\n' +
-    '👤 اليوزر: <code>' + esc(user) + '</code>\n' +
-    (info && info.pass ? '🔑 الباسورد: <code>' + esc(info.pass) + '</code>\n' : '') +
-    '📦 الباقة: ' + esc(rec.planName) + '\n' +
-    '🕐 الوقت: ' + fmtDT(t) + '\n' +
-    (exp ? '⏳ تنتهي: ' + fmtDT(exp) + (exp > t ? ' (باقي ' + fmtDur(exp - t) + ')' : ' (منتهية)') + '\n' : '♾ بدون تاريخ انتهاء\n') +
-    (mac ? '📱 MAC: <code>' + esc(mac) + '</code>\n' : '') +
-    (cip ? '🌐 IP: <code>' + esc(cip) + '</code>\n' : '') +
-    (dev ? '📱 الجهاز: ' + esc(dev) + '\n' : '') +
-    fpText(fp) +
-    (info && info.inStock ? '\n🚨 <b>تنبيه:</b> هذه البطاقة ما انباعت عبر السيرفر (لسا بالمخزون)! ممكن حدا خمّنها.' : ''));
+  const times = await cardTimes(user);
+  notify(eventText({ title: first ? '🟢 <b>تم تفعيل بطاقة (أول تسجيل دخول)</b>' : '🔵 <b>تسجيل دخول</b>',
+    user, pass: info && info.pass, planName: rec.planName, price: plan ? plan.price : null,
+    now: t, boughtAt: times.boughtAt, activatedAt: first ? t : times.activatedAt,
+    exp: exp || 0, noExp: !exp, fp, dev, ip: cip, mac,
+    extra: [info && info.inStock ? '🚨 <b>تنبيه:</b> هذه البطاقة ما انباعت عبر السيرفر (لسا بالمخزون)! ممكن حدا خمّنها.' : ''] }));
   return first;
 }
 
@@ -1122,7 +1170,9 @@ async function handle(req, res) {
     const gate = await dupGate({ message: b.message, plan, channel: 'portal', ip, mac, fp, amount: sms.amount, balance: sms.balance });
     if (gate.action === 'block') {
       await logEvent('buy_blocked', { plan: plan.name, price: plan.price, channel: 'portal', ip, mac, device: deviceLabel(fp), fp });
-      notify('⚠️ <b>محاولة شراء برسالة مكررة (محظورة)</b> — شبكة ' + NET_NAME + '\n📦 ' + esc(plan.name) + '\n🌐 ' + esc(ip) + '\n' + (mac ? '📱 MAC: <code>' + esc(mac) + '</code>\n' : '') + (deviceLabel(fp) ? '📱 الجهاز: ' + esc(deviceLabel(fp)) + '\n' : '') + fpText(fp) + '<code>' + esc(normalize(b.message).slice(0, 200)) + '</code>');
+      notify(eventText({ title: '⚠️ <b>محاولة شراء برسالة مكررة (محظورة)</b>', planName: plan.name, price: plan.price,
+        channelLine: '📱 القناة: صفحة الشبكة', fp, ip, mac,
+        extra: ['💳 رسالة الدفع:\n<code>' + esc(normalize(b.message).slice(0, 200)) + '</code>'] }));
       return send(res, 409, { ok: false, error: 'عذرا حدث خطأ، تواصل مع وسام' });
     }
     if (gate.action === 'wait')
@@ -1155,18 +1205,11 @@ async function handle(req, res) {
 
     /* (هـ) إشعارات تيليجرام: البيعة + تحذير المخزون */
     const left = await store.count(plan.id);
-    notify('💰 <b>بيعة جديدة</b> — شبكة ' + NET_NAME + '\n━━━━━━━━━━\n' +
-      '📦 الباقة: ' + esc(plan.name) + ' (' + plan.price + ' شيكل)\n' +
-      '👤 اليوزر: <code>' + esc(card.u) + '</code>\n' +
-      '🔑 الباسورد: <code>' + esc(card.p) + '</code>\n━━━━━━━━━━\n' +
-      '💳 رسالة الدفع:\n<code>' + esc(normalize(b.message).slice(0, 300)) + '</code>\n' +
-      '💵 رصيد الزبون بعد الدفع: ' + sms.balance.toFixed(2) + ' ILS\n' +
-      (receipt ? '✅ تم تأكيد الاستلام من جوالك' + (receipt.from ? ' (المرسل: ' + esc(receipt.from) + ')' : '') + '\n' : '') +
-      '🌐 IP: ' + esc(ip) + '\n' +
-      (mac ? '📱 MAC: <code>' + esc(mac) + '</code>\n' : '') +
-      (deviceLabel(fp) ? '📱 الجهاز: ' + esc(deviceLabel(fp)) + '\n' : '') +
-      fpText(fp) +
-      '🕐 ' + fmtDT(Date.now()));
+    notify(eventText({ title: '💰 <b>بيعة جديدة</b>', user: card.u, pass: card.p, planName: plan.name, price: plan.price,
+      channelLine: '📱 القناة: صفحة الشبكة', boughtAt: Date.now(), activatedAt: 0, fp, ip, mac,
+      extra: ['💳 رسالة الدفع:\n<code>' + esc(normalize(b.message).slice(0, 300)) + '</code>',
+        '💵 رصيد الزبون بعد الدفع: ' + sms.balance.toFixed(2) + ' ILS',
+        receipt ? '✅ تم تأكيد الاستلام من جوالك' + (receipt.from ? ' (المرسل: ' + esc(receipt.from) + ')' : '') : ''] }));
     if (left <= LOW_STOCK) {
       notify((left === 0 ? '🚨 <b>نفد مخزون باقة ' : '⚠️ <b>مخزون قليل: باقة ') + esc(plan.name) + '</b>\nالمتبقي: <b>' + left + '</b> بطاقة',
         { inline_keyboard: [[{ text: '➕ إضافة بطاقات لهذه الباقة', callback_data: 'a:' + plan.id }]] });
@@ -1347,4 +1390,4 @@ if (require.main === module) (async () => {
 })();
 
 /* للاختبارات المحلية فقط (ما بيأثر على التشغيل) */
-module.exports = { sanitizeFp, fpText, deviceLabel, shouldNotifyLogin, logEvent, store, NET_NAME };
+module.exports = { sanitizeFp, fpText, deviceLabel, deviceSection, eventText, cardTimes, shouldNotifyLogin, logEvent, store, NET_NAME };
