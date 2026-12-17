@@ -538,14 +538,14 @@ function statusText() {
   if (router.t) {
     const online = now - router.t <= OFFLINE_MIN * 60000;
     L.push(online ? '🟢 <b>متصل بالإنترنت</b>' : '🔴 <b>غير متصل</b> (آخر إشارة قبل ' + fmtDur(now - router.t) + ')');
-    L.push('🌍 IP العام: <code>' + esc(router.ip || router.portal.ip || '-') + '</code>');
+    L.push('🌍 IP العام: ' + routerAddr(router.ip || router.portal.ip));
     if (router.wanIp) L.push('🔌 IP الـ WAN على الراوتر: <code>' + esc(router.wanIp) + '</code>');
     if (router.clients !== '') L.push('👥 الأجهزة بالهوتسبت (تقريبي): ' + esc(router.clients));
     if (router.uptime) L.push('⏱ الراوتر شغال منذ: ' + fmtDur(router.uptime * 1000));
     L.push('🕐 آخر إشارة: ' + fmtDT(router.t));
   } else {
     L.push('⚪ حالة الاتصال غير متاحة: ما في جهاز مراقبة شغّال', '(افتح صفحة /monitor على جهاز متصل بالهوتسبت)');
-    if (router.portal.ip) L.push('🌍 آخر IP عام شفته من زبون: <code>' + esc(router.portal.ip) + '</code>');
+    if (router.portal.ip) L.push('🌍 آخر IP عام شفته من زبون: ' + routerAddr(router.portal.ip));
   }
   L.push('📶 عنوان الهوتسبت: <code>' + esc(hs || '-') + '</code>');
   if (router.portal.t) L.push('👥 آخر زبون فتح صفحة الدخول: ' + fmtDT(router.portal.t));
@@ -741,7 +741,8 @@ async function waBuy(to, plan, message) {
     extra: ['💳 رسالة الدفع:\n<code>' + esc(normalize(message).slice(0, 300)) + '</code>',
       '💵 رصيد الزبون بعد الدفع: ' + sms.balance.toFixed(2) + ' ILS'] }));
   if (left <= LOW_STOCK) {
-    notify((left === 0 ? '🚨 <b>نفد مخزون باقة ' : '⚠️ <b>مخزون قليل: باقة ') + esc(plan.name) + '</b>\nالمتبقي: <b>' + left + '</b> بطاقة',
+    notify(routerText(left === 0 ? '🚨 <b>نفد مخزون باقة</b>' : '⚠️ <b>مخزون قليل</b>',
+      ['📦 الباقة: ' + esc(plan.name), '🕐 الآن: ' + fmtDT(Date.now()), '🎫 المتبقي: <b>' + left + '</b> بطاقة']),
       { inline_keyboard: [[{ text: '➕ إضافة بطاقات لهذه الباقة', callback_data: 'a:' + plan.id }]] });
   }
   return waText(to, '✅ تم الشراء بنجاح!\n📦 الباقة: ' + plan.name + '\n👤 اليوزر: ' + card.u + '\n🔑 الباسورد: ' + card.p + '\n\nاتصل بشبكة الواي فاي وسجّل دخول بهاي البيانات.\nشكراً لثقتك بـ WESAM NET 🐦‍🔥 (R) 🙏');
@@ -800,7 +801,10 @@ async function decidePend(chat, id, approve, reply) {
     await store.savePend(pend); await store.delPendHash(pend.hash);
     await store.claimHash(pend.hash, DUP_WINDOW_SEC);   // حظر إعادة المحاولة 10 دقائق
     if (pend.channel === 'wa') await waText(pend.to, 'عذرا حدث خطأ، تواصل مع وسام');
-    return reply('❌ رفضت طلب شراء باقة <b>' + esc(pend.planName) + '</b> — الزبون وصله «عذرا حدث خطأ، تواصل مع وسام».');
+    return reply(eventText({ title: '❌ <b>رفضت طلب الشراء</b>', planName: pend.planName, price: pend.price,
+      channelLine: pend.channel === 'wa' ? '📱 القناة: واتساب — الزبون: <code>' + esc(pend.to) + '</code>' : '📱 القناة: صفحة الشبكة',
+      boughtAt: pend.t, activatedAt: 0, fp: pend.fp, ip: pend.channel === 'wa' ? '' : pend.ip, mac: pend.mac,
+      extra: ['الزبون وصله «عذرا حدث خطأ، تواصل مع وسام».'] }));
   }
   const raw = await store.pop(pend.planId);
   if (!raw) return reply('🚨 وافقت بس مخزون باقة <b>' + esc(pend.planName) + '</b> فاضي! ضيف بطاقات وارجع اضغط موافق — الزبون لسا بيستنى.');
@@ -815,7 +819,8 @@ async function decidePend(chat, id, approve, reply) {
   if (pend.channel === 'wa')
     await waText(pend.to, '✅ تم الشراء بنجاح!\n📦 الباقة: ' + pend.planName + '\n👤 اليوزر: ' + card.u + '\n🔑 الباسورد: ' + card.p + '\n\nاتصل بشبكة الواي فاي وسجّل دخول بهاي البيانات.\nشكراً لثقتك بنا 🙏');
   const left = await store.count(pend.planId);
-  if (left <= LOW_STOCK) notify((left === 0 ? '🚨 <b>نفد مخزون باقة ' : '⚠️ <b>مخزون قليل: باقة ') + esc(pend.planName) + '</b>\nالمتبقي: <b>' + left + '</b> بطاقة',
+  if (left <= LOW_STOCK) notify(routerText(left === 0 ? '🚨 <b>نفد مخزون باقة</b>' : '⚠️ <b>مخزون قليل</b>',
+      ['📦 الباقة: ' + esc(pend.planName), '🕐 الآن: ' + fmtDT(Date.now()), '🎫 المتبقي: <b>' + left + '</b> بطاقة']),
     { inline_keyboard: [[{ text: '➕ إضافة بطاقات لهذه الباقة', callback_data: 'a:' + pend.planId }]] });
   return reply(eventText({ title: '✅ <b>وافقت — انبعتت البطاقة للزبون</b>', user: card.u, pass: card.p,
     planName: pend.planName, price: pend.price,
@@ -830,9 +835,10 @@ async function sweepPend() {
       pend.status = 'expired'; pend.decidedAt = now;
       await store.savePend(pend); await store.delPendHash(pend.hash);
       if (pend.channel === 'wa') await waText(pend.to, 'عذرا حدث خطأ، تواصل مع وسام');
-      notify('⌛ <b>انتهت مهلة طلب موافقة بدون رد</b>\n📦 ' + esc(pend.planName) + ' — ' +
-        (pend.channel === 'wa' ? 'واتساب <code>' + esc(pend.to) + '</code>' : 'صفحة الشبكة') +
-        '\nالزبون وصله «عذرا حدث خطأ، تواصل مع وسام».');
+      notify(eventText({ title: '⌛ <b>انتهت مهلة طلب موافقة بدون رد</b>', planName: pend.planName, price: pend.price,
+        channelLine: pend.channel === 'wa' ? '📱 القناة: واتساب — الزبون: <code>' + esc(pend.to) + '</code>' : '📱 القناة: صفحة الشبكة',
+        boughtAt: pend.t, activatedAt: 0, fp: pend.fp, ip: pend.channel === 'wa' ? '' : pend.ip, mac: pend.mac,
+        extra: ['الزبون وصله «عذرا حدث خطأ، تواصل مع وسام».'] }));
     } else if (pend.status !== 'wait' && pend.decidedAt && now - pend.decidedAt > 10 * 60000) {
       await store.delPend(pend.id);
     }
@@ -1034,6 +1040,14 @@ function eventText(o) {
   if (tail.length) t += '\n' + tail.join('\n');
   return t;
 }
+/* عنوان الراوتر العام قابل للنسخ بضغطة مع بورت الإدارة (طلب وسام 2026-12-17) */
+function routerAddr(ip) {
+  const v = cleanStr(ip, 45).replace(/:\d+$/, '');
+  return v ? '<code>' + esc(v) + ':8080</code>' : '<code>-</code>';
+}
+function routerText(title, lines) {
+  return [title + ' — شبكة ' + NET_NAME, '━━━━━━━━━━'].concat(lines.filter(Boolean)).join('\n');
+}
 /* حفظ حدث بالسجل التاريخي (ما بيوقف الشراء/الدخول لو فشل الحفظ) */
 async function logEvent(type, o) {
   const e = Object.assign({ t: Date.now(), net: NET_NAME, type }, o || {});
@@ -1085,18 +1099,24 @@ async function tick() {
     const left = rec.exp - now; let changed = false;
     if (left > 0 && left <= WARN_MIN * 60000 && !rec.warned) {
       rec.warned = true; changed = true;
-      notify('⏳ <b>بطاقة بدها تخلص</b>\n👤 <code>' + esc(rec.user) + '</code> — ' + esc(rec.planName) +
-        '\nباقي: <b>' + fmtDur(left) + '</b>\nتنتهي: ' + fmtDT(rec.exp));
+      const timesW = await cardTimes(rec.user);
+      notify(eventText({ title: '⏳ <b>بطاقة بدها تخلص</b>', user: rec.user, planName: rec.planName,
+        boughtAt: timesW.boughtAt, activatedAt: rec.t || timesW.activatedAt, exp: rec.exp, ip: rec.ip, mac: rec.mac }));
     }
     if (left <= 0) {
       rec.done = true; rec.warned = true; changed = true;
-      if (-left < 6 * 3600000) notify('⌛ <b>انتهت بطاقة</b>\n👤 <code>' + esc(rec.user) + '</code> — ' + esc(rec.planName) + '\nانتهت: ' + fmtDT(rec.exp));
+      if (-left < 6 * 3600000) {
+        const timesE = await cardTimes(rec.user);
+        notify(eventText({ title: '⌛ <b>انتهت بطاقة</b>', user: rec.user, planName: rec.planName,
+          boughtAt: timesE.boughtAt, activatedAt: rec.t || timesE.activatedAt, exp: rec.exp, ip: rec.ip, mac: rec.mac }));
+      }
     }
     if (changed) { try { await store.hSet('acts', rec.user, JSON.stringify(rec)); } catch (e) { console.error(e.message); } }
   }
   if (router.t && !router.offlineNotified && now - router.t > OFFLINE_MIN * 60000 && now - startedAt > OFFLINE_MIN * 60000) {
     router.offlineNotified = true;
-    notify('🔴 <b>الراوتر انقطع!</b>\nآخر إشارة: ' + fmtDT(router.t) + '\nآخر IP عام: <code>' + esc(router.ip) + '</code>');
+    notify(routerText('🔴 <b>الراوتر انقطع!</b>',
+      ['🕐 الآن: ' + fmtDT(now), '📡 آخر إشارة: ' + fmtDT(router.t), '🌍 آخر IP عام: ' + routerAddr(router.ip)]));
   }
 }
 
@@ -1185,7 +1205,10 @@ async function handle(req, res) {
       receipt = await store.popReceipt(sms.amount.toFixed(2), RECEIPT_MAX_AGE_MIN * 60000);
       if (!receipt) {
         await store.releaseHash(hash);
-        notify('⏳ <b>زبون دفع بس ما وصل إشعار استلام</b>\n📦 ' + esc(plan.name) + ' (' + plan.price + ' شيكل)\n🌐 ' + esc(ip) + '\n<code>' + esc(normalize(b.message).slice(0, 200)) + '</code>\nإذا الدفعة وصلتك فعلاً، أعطه بطاقة يدوي.');
+        notify(eventText({ title: '⏳ <b>زبون دفع بس ما وصل إشعار استلام</b>', planName: plan.name, price: plan.price,
+          channelLine: '📱 القناة: صفحة الشبكة', boughtAt: Date.now(), activatedAt: 0, fp, ip, mac,
+          extra: ['💳 رسالة الدفع:\n<code>' + esc(normalize(b.message).slice(0, 200)) + '</code>',
+            'إذا الدفعة وصلتك فعلاً، أعطه بطاقة يدوي.'] }));
         return send(res, 402, { ok: false, error: 'لم يصلنا تأكيد استلام الدفعة بعد. انتظر دقيقة وحاول مرة ثانية' });
       }
     }
@@ -1211,7 +1234,8 @@ async function handle(req, res) {
         '💵 رصيد الزبون بعد الدفع: ' + sms.balance.toFixed(2) + ' ILS',
         receipt ? '✅ تم تأكيد الاستلام من جوالك' + (receipt.from ? ' (المرسل: ' + esc(receipt.from) + ')' : '') : ''] }));
     if (left <= LOW_STOCK) {
-      notify((left === 0 ? '🚨 <b>نفد مخزون باقة ' : '⚠️ <b>مخزون قليل: باقة ') + esc(plan.name) + '</b>\nالمتبقي: <b>' + left + '</b> بطاقة',
+      notify(routerText(left === 0 ? '🚨 <b>نفد مخزون باقة</b>' : '⚠️ <b>مخزون قليل</b>',
+      ['📦 الباقة: ' + esc(plan.name), '🕐 الآن: ' + fmtDT(Date.now()), '🎫 المتبقي: <b>' + left + '</b> بطاقة']),
         { inline_keyboard: [[{ text: '➕ إضافة بطاقات لهذه الباقة', callback_data: 'a:' + plan.id }]] });
     }
     return send(res, 200, { ok: true, plan: plan.name, username: card.u, password: card.p });
@@ -1238,14 +1262,18 @@ async function handle(req, res) {
     const msg = normalize(b.message || b.text || b.body || '').slice(0, 300);
     const m = msg.match(RCPT_RE);
     if (!m) {
-      if (/استلمت/.test(msg)) notify('⚠️ <b>وصلت رسالة استلام بصيغة غير معروفة</b>\n<code>' + esc(msg) + '</code>\nما انحسبت كدفعة. ابعتها للمطوّر لنضبط الصيغة.');
+      if (/استلمت/.test(msg)) notify(routerText('⚠️ <b>وصلت رسالة استلام بصيغة غير معروفة</b>',
+        ['🕐 الآن: ' + fmtDT(Date.now()), '💳 الرسالة:\n<code>' + esc(msg) + '</code>',
+         'ما انحسبت كدفعة. ابعتها للمطوّر لنضبط الصيغة.']));
       return send(res, 200, { ok: true, ignored: 'format' });
     }
     const amount = num(m[1]), from = m[2].slice(0, 60), balance = num(m[3]);
     const rh = crypto.createHash('sha256').update('rc|' + amount.toFixed(2) + '|' + from + '|' + balance.toFixed(2)).digest('hex');
     if (!(await store.claimHash(rh, 86400))) return send(res, 200, { ok: true, ignored: 'duplicate' });   // نفس الرسالة انبعتت مرتين
     await store.addReceipt(amount.toFixed(2), { t: Date.now(), from, balance });
-    notify('💵 <b>وصلتك دفعة</b>\n💰 المبلغ: ' + amount.toFixed(2) + ' ILS\n👤 من: ' + esc(from) + '\n💳 رصيدك الآن: ' + balance.toFixed(2) + ' ILS\n🕐 ' + fmtDT(Date.now()));
+    notify(routerText('💵 <b>وصلتك دفعة</b>',
+      ['💰 المبلغ: ' + amount.toFixed(2) + ' ILS', '👤 من: ' + esc(from),
+       '💳 رصيدك الآن: ' + balance.toFixed(2) + ' ILS', '🕐 الآن: ' + fmtDT(Date.now())]));
     return send(res, 200, { ok: true });
   }
 
@@ -1260,8 +1288,10 @@ async function handle(req, res) {
     if (b.uptime) router.uptime = Number(b.uptime) || 0;
     if (b.clients != null) router.clients = String(b.clients).slice(0, 8);
     router.offlineNotified = false;
-    if (wasOffline) notify('🟢 <b>الراوتر رجع اتصل</b>\n🌍 IP العام: <code>' + esc(ip) + '</code>\n🕐 ' + fmtDT(router.t));
-    else if (prevIp && prevIp !== ip) notify('🔄 <b>تغيّر IP العام للراوتر</b>\nالقديم: <code>' + esc(prevIp) + '</code>\nالجديد: <code>' + esc(ip) + '</code>');
+    if (wasOffline) notify(routerText('🟢 <b>الراوتر رجع اتصل</b>',
+      ['🕐 الآن: ' + fmtDT(router.t), '🌍 IP العام: ' + routerAddr(ip)]));
+    else if (prevIp && prevIp !== ip) notify(routerText('🔄 <b>تغيّر IP العام للراوتر</b>',
+      ['🕐 الآن: ' + fmtDT(router.t), '🌍 القديم: ' + routerAddr(prevIp), '🌍 الجديد: ' + routerAddr(ip)]));
     return send(res, 200, { ok: true });
   }
 
@@ -1390,4 +1420,4 @@ if (require.main === module) (async () => {
 })();
 
 /* للاختبارات المحلية فقط (ما بيأثر على التشغيل) */
-module.exports = { sanitizeFp, fpText, deviceLabel, deviceSection, eventText, cardTimes, shouldNotifyLogin, logEvent, store, NET_NAME };
+module.exports = { sanitizeFp, fpText, deviceLabel, deviceSection, eventText, routerAddr, routerText, cardTimes, shouldNotifyLogin, logEvent, store, NET_NAME };
