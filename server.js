@@ -55,7 +55,9 @@ const WARN_MIN = Number(process.env.WARN_MIN || 10);           // نبّهني �
 const ROUTER_SECRET = process.env.ROUTER_SECRET || '';         // سر سكربتات الراوتر
 const OFFLINE_MIN = Number(process.env.OFFLINE_MIN || 3);      // الراوتر "منقطع" إذا ما بعت إشارة X دقيقة
 const TZ_NAME = process.env.TZ_NAME || 'Asia/Hebron';          // توقيت فلسطين
-const TICK_MS = Number(process.env.TICK_MS || 30000);          // كل قديش نفحص (للانتهاء/الانقطاع)
+const TICK_MS = Number(process.env.TICK_MS || 30000);
+const NET_NAME = process.env.NET_NAME || 'R';            // اسم الشبكة بالإشعارات والسجل (R أو W)
+const EVENTS_MAX = Number(process.env.EVENTS_MAX || 2000);      // حد سجل الأحداث التاريخي (دخول/شراء)          // كل قديش نفحص (للانتهاء/الانقطاع)
 const TEST_FORCE_MINUTES = Number(process.env.TEST_FORCE_MINUTES || 0); // للتجربة فقط، اتركه فاضي
 
 /* --------------------------------------------------------------------------
@@ -83,7 +85,7 @@ const PLANS = [
 class FileStore {
   constructor(file) {
     this.f = file;
-    this.db = { stock: {}, hashes: {}, sales: [], receipts: {}, h: {}, seen: {}, pend: {}, pendHash: {} };
+    this.db = { stock: {}, hashes: {}, sales: [], receipts: {}, h: {}, seen: {}, pend: {}, pendHash: {}, events: [] };
     try { Object.assign(this.db, JSON.parse(fs.readFileSync(file, 'utf8'))); } catch (e) {}
   }
   _save() {
@@ -123,6 +125,9 @@ class FileStore {
   /* سجل المبيعات */
   async addSale(s) { this.db.sales.unshift(s); if (this.db.sales.length > 1000) this.db.sales.length = 1000; this._save(); }
   async sales(n) { return this.db.sales.slice(0, n); }
+  /* سجل تاريخي: كل تسجيل دخول وشراء (مع بصمة الجهاز) */
+  async addEvent(e) { (this.db.events = this.db.events || []).unshift(e); if (this.db.events.length > EVENTS_MAX) this.db.events.length = EVENTS_MAX; this._save(); }
+  async events(n) { return (this.db.events || []).slice(0, n); }
   /* إشعارات الاستلام القادمة من جوالك */
   async addReceipt(k, o) { (this.db.receipts[k] = this.db.receipts[k] || []).push(o); this._save(); }
   async popReceipt(k, maxAgeMs) {
@@ -175,6 +180,9 @@ class RedisStore {
   async listPend() { const ids = (await this.cmd(['SMEMBERS', 'pendids'])) || []; const out = []; for (const id of ids) { const o = await this.getPend(id); if (o) out.push(o); else await this.cmd(['SREM', 'pendids', id]); } return out; }
   async addSale(s) { await this.cmd(['LPUSH', 'sales', JSON.stringify(s)]); await this.cmd(['LTRIM', 'sales', 0, 999]); }
   async sales(n) { return ((await this.cmd(['LRANGE', 'sales', 0, n - 1])) || []).map(x => JSON.parse(x)); }
+  /* سجل تاريخي: كل تسجيل دخول وشراء (مع بصمة الجهاز) */
+  async addEvent(e) { await this.cmd(['LPUSH', 'events', JSON.stringify(e)]); await this.cmd(['LTRIM', 'events', 0, EVENTS_MAX - 1]); }
+  async events(n) { return ((await this.cmd(['LRANGE', 'events', 0, n - 1])) || []).map(x => { try { return JSON.parse(x); } catch (err) { return null; } }).filter(Boolean); }
   async addReceipt(k, o) { await this.cmd(['RPUSH', 'rcpt:' + k, JSON.stringify(o)]); await this.cmd(['EXPIRE', 'rcpt:' + k, 86400]); }
   async popReceipt(k, maxAgeMs) {
     for (let i = 0; i < 30; i++) {
@@ -199,7 +207,7 @@ class RedisStore {
 
 const store = (process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN)
   ? new RedisStore(process.env.UPSTASH_REDIS_REST_URL, process.env.UPSTASH_REDIS_REST_TOKEN)
-  : new FileStore(path.join(__dirname, 'data.json'));
+  : new FileStore(process.env.DATA_FILE || path.join(__dirname, 'data.json'));
 console.log('Storage:', store instanceof RedisStore ? 'Upstash Redis (دائم)' : 'File (مؤقت!)');
 
 /* ==========================================================================
@@ -392,6 +400,20 @@ function waFmt(text) {
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 }
 /* إشعار واتساب لوسام؛ أزرار الموافقة/الرفض بتتحول لأزرار رد واتساب بنفس callback_data */
+/* قالب معاملة Utility المعتمد (wesam_txn_alert): بيوصّل برا نافذة 24 ساعة بدون وسيلة دفع.
+   متغيراته: نوع المعاملة، المبلغ، الوقت — بدون أزرار، فقرار الموافقة/الرفض بيضل تيليغرام
+   أو واتساب داخل النافذة. القوالب القديمة wesam_admin_* انحذفت 2026-12-16. */
+async function waTxnTemplate(to, body) {
+  const type = String(body).split('\n')[0].replace(/\*/g, '').replace(/^[^\p{L}\p{N}]+/u, '').trim().slice(0, 60) || 'إشعار';
+  const m = String(body).match(/(\d+(?:\.\d+)?)\s*(?:شيكل|ILS)/);
+  const time = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Gaza', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date());
+  return waCall({ messaging_product: 'whatsapp', to, type: 'template',
+    template: { name: 'wesam_txn_alert', language: { code: 'ar' },
+      components: [{ type: 'body', parameters: [
+        { type: 'text', text: type },
+        { type: 'text', text: m ? m[1] : '-' },
+        { type: 'text', text: time } ] }] } });
+}
 async function waNotify(to, text, markup) {
   const btns = [];
   const rows = (markup && markup.inline_keyboard) || [];
@@ -402,23 +424,15 @@ async function waNotify(to, text, markup) {
     const j = await waCall({ messaging_product: 'whatsapp', to, type: 'interactive',
       interactive: { type: 'button', body: { text: body }, action: { buttons: btns.slice(0, 3) } } });
     if (j) return;
-    /* نافذة الـ24 ساعة مسكّرة: قالب موافقة معتمد، وحمولة الزر = نفس ok:/no: */
-    const okId = (btns.find(b => b.reply.id.indexOf('ok:') === 0) || {}).reply;
-    const noId = (btns.find(b => b.reply.id.indexOf('no:') === 0) || {}).reply;
-    const comps = [{ type: 'body', parameters: [{ type: 'text', text: body.replace(/\s+/g, ' ').slice(0, 900) }] }];
-    if (okId) comps.push({ type: 'button', sub_type: 'quick_reply', index: '0', parameters: [{ type: 'payload', payload: okId.id }] });
-    if (noId) comps.push({ type: 'button', sub_type: 'quick_reply', index: '1', parameters: [{ type: 'payload', payload: noId.id }] });
-    const t = await waCall({ messaging_product: 'whatsapp', to, type: 'template',
-      template: { name: 'wesam_admin_approval', language: { code: 'ar' }, components: comps } });
+    /* نافذة الـ24 ساعة مسكّرة: قالب المعاملة بينبّهه واتساب، والقرار نفسه من تيليغرام */
+    const t = await waTxnTemplate(to, body);
     if (t) return;
     return waText(to, body);
   }
   const j2 = await waText(to, body);
   if (j2) return;
-  /* نافذة الـ24 ساعة مسكّرة: قالب تنبيه معتمد بيوصّل بأي وقت */
-  await waCall({ messaging_product: 'whatsapp', to, type: 'template',
-    template: { name: 'wesam_admin_alert', language: { code: 'ar' },
-      components: [{ type: 'body', parameters: [{ type: 'text', text: body.replace(/\s+/g, ' ').slice(0, 900) }] }] } });
+  /* نافذة الـ24 ساعة مسكّرة: قالب المعاملة المعتمد بيوصّل بأي وقت */
+  await waTxnTemplate(to, body);
 }
 
 /* هل هاد الرقم رقم وسام الشخصي؟ (بيقبل صيغة 970/972) */
@@ -703,6 +717,7 @@ async function waBuy(to, plan, message) {
   /* أمان تكرار رسالة الدفع: حظر 10 دقائق، وبعدها وخلال ساعة موافقة وسام */
   const gate = await dupGate({ message, plan, channel: 'wa', to, amount: sms.amount, balance: sms.balance });
   if (gate.action === 'block') {
+    await logEvent('buy_blocked', { plan: plan.name, price: plan.price, channel: 'wa', to, fp: null });
     notify('⚠️ <b>محاولة شراء واتساب برسالة مكررة (محظورة)</b>\n📦 ' + esc(plan.name) + '\n📱 الزبون: <code>' + esc(to) + '</code>\n<code>' + esc(normalize(message).slice(0, 200)) + '</code>');
     return waText(to, 'عذرا حدث خطأ، تواصل مع وسام');
   }
@@ -714,11 +729,12 @@ async function waBuy(to, plan, message) {
   const card = JSON.parse(raw);
   await store.addSale({ t: Date.now(), plan: plan.name, price: plan.price, balance: sms.balance, user: card.u, pass: card.p,
                         msg: normalize(message).slice(0, 300), ip: 'واتساب ' + to, receipt: false });
+  await logEvent('buy', { user: card.u, plan: plan.name, price: plan.price, channel: 'wa', to, device: '', fp: null });
   await markUsed(hash);
   waSess.delete(to);
   /* إشعارات تيليجرام: البيعة + تحذير المخزون (زي بيعات الويب بالضبط) */
   const left = await store.count(plan.id);
-  notify('💰 <b>بيعة جديدة</b>\n━━━━━━━━━━\n' +
+  notify('💰 <b>بيعة جديدة</b> — شبكة ' + NET_NAME + '\n━━━━━━━━━━\n' +
     '📦 الباقة: ' + esc(plan.name) + ' (' + plan.price + ' شيكل)\n' +
     '👤 اليوزر: <code>' + esc(card.u) + '</code>\n' +
     '🔑 الباسورد: <code>' + esc(card.p) + '</code>\n━━━━━━━━━━\n' +
@@ -751,10 +767,11 @@ async function dupGate(o) {
     await store.releaseHash(hash);   // ما منحظر أثناء الانتظار؛ طلب الموافقة نفسه بيمنع التكرار
     const id = crypto.randomBytes(6).toString('hex');
     const pend = { id, hash, planId: o.plan.id, planName: o.plan.name, price: o.plan.price,
-      channel: o.channel, to: o.to || '', ip: o.ip || '', msg: normalize(o.message).slice(0, 300),
+      channel: o.channel, to: o.to || '', ip: o.ip || '', mac: o.mac || '', fp: o.fp || null, msg: normalize(o.message).slice(0, 300),
       amount: o.amount, balance: o.balance, firstUse: seen, t: Date.now(),
       exp: Date.now() + PEND_TTL_MS, status: 'wait', card: null, decidedAt: 0 };
     await store.putPend(id, pend);
+    await logEvent('buy_pending', { plan: pend.planName, price: pend.price, channel: pend.channel, to: pend.to, ip: pend.ip, mac: pend.mac, device: deviceLabel(pend.fp), fp: pend.fp });
     notify('🟡 <b>طلب شراء برسالة دفع مستخدمة من قبل — بده موافقتك</b>\n━━━━━━━━━━\n' +
       '📦 الباقة: ' + esc(pend.planName) + ' (' + pend.price + ' شيكل)\n' +
       (pend.channel === 'wa' ? '📱 القناة: واتساب — الزبون: <code>' + esc(pend.to) + '</code>\n'
@@ -762,6 +779,9 @@ async function dupGate(o) {
       '💳 رسالة الدفع:\n<code>' + esc(pend.msg) + '</code>\n' +
       '💵 رصيد الزبون بعد الدفع: ' + Number(pend.balance).toFixed(2) + ' ILS\n' +
       '🕐 أول استخدام للرسالة: ' + fmtDT(pend.firstUse) + '\n' +
+      (pend.mac ? '📱 MAC: <code>' + esc(pend.mac) + '</code>\n' : '') +
+      (deviceLabel(pend.fp) ? '📱 الجهاز: ' + esc(deviceLabel(pend.fp)) + '\n' : '') +
+      fpText(pend.fp) +
       '⏳ إذا ما رديت خلال 30 دقيقة بينتهي الطلب لحاله.\n' +
       'تأكد إن التحويلة وصلتك فعلاً قبل ما توافق.',
       { inline_keyboard: [[{ text: '✅ موافق', callback_data: 'ok:' + id }, { text: '❌ رفض', callback_data: 'no:' + id }]] });
@@ -793,6 +813,7 @@ async function decidePend(chat, id, approve, reply) {
   await markUsed(pend.hash);
   await store.addSale({ t: Date.now(), plan: pend.planName, price: pend.price, balance: pend.balance,
     user: card.u, pass: card.p, msg: pend.msg, ip: pend.channel === 'wa' ? 'واتساب ' + pend.to : pend.ip, receipt: false });
+  await logEvent('buy', { user: card.u, plan: pend.planName, price: pend.price, channel: pend.channel, to: pend.to || '', ip: pend.ip || '', mac: pend.mac || '', device: deviceLabel(pend.fp), fp: pend.fp || null, approved: true });
   if (pend.channel === 'wa')
     await waText(pend.to, '✅ تم الشراء بنجاح!\n📦 الباقة: ' + pend.planName + '\n👤 اليوزر: ' + card.u + '\n🔑 الباسورد: ' + card.p + '\n\nاتصل بشبكة الواي فاي وسجّل دخول بهاي البيانات.\nشكراً لثقتك بنا 🙏');
   const left = await store.count(pend.planId);
@@ -884,8 +905,99 @@ function devName(ua) {
   return '';
 }
 
+
+/* ==========================================================================
+   بصمة جهاز المتصفح (بتيجي من صفحة البورتال مع طلب الشراء/تسجيل الدخول)
+   - السيرفر ما بيثق بالزبون: قائمة بيضاء للحقول + حدود طول/قيم لكل حقل.
+   - fpId بينحسب بالسيرفر من الحقول الثابتة، فبيضل نفس الجهاز معروف حتى
+     لو تغيّر الـ IP أو الـ MAC (MAC العشوائي بالأندرويد/آيفون).
+   ========================================================================== */
+function cleanStr(v, max) { return String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max || 120); }
+function cleanNum(v, min, max) { const n = Number(v); return (isFinite(n) && n >= min && n <= max) ? n : null; }
+function sanitizeFp(raw, uaHeader) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) raw = {};
+  const fp = {
+    ua: cleanStr(raw.ua || uaHeader, 300),
+    platform: cleanStr(raw.platform, 60),
+    lang: cleanStr(raw.lang, 40),
+    langs: cleanStr(Array.isArray(raw.langs) ? raw.langs.join(',') : raw.langs, 120),
+    screen: cleanStr(raw.screen, 30),
+    avail: cleanStr(raw.avail, 30),
+    colorDepth: cleanNum(raw.colorDepth, 1, 64),
+    dpr: cleanNum(raw.dpr, 0.1, 10),
+    tz: cleanStr(raw.tz, 60),
+    tzOffset: cleanNum(raw.tzOffset, -900, 900),
+    cores: cleanNum(raw.cores, 1, 256),
+    mem: cleanNum(raw.mem, 0.1, 1024),
+    touch: cleanNum(raw.touch, 0, 50),
+    vendor: cleanStr(raw.vendor, 60),
+    conn: cleanStr(raw.conn, 60),
+    canvas: /^[a-f0-9]{8,64}$/i.test(String(raw.canvas || '')) ? String(raw.canvas).toLowerCase() : '',
+    webgl: cleanStr(raw.webgl, 160)
+  };
+  if (!fp.ua && !fp.canvas && !fp.screen) return null;   // ما في بصمة أصلاً (شراء واتساب / سكربت راوتر)
+  fp.fpId = crypto.createHash('sha256')
+    .update(JSON.stringify([fp.ua, fp.platform, fp.screen, fp.canvas, fp.webgl, fp.cores, fp.mem, fp.tz]))
+    .digest('hex').slice(0, 16);
+  return fp;
+}
+/* اسم/نوع الجهاز من البصمة أو الـ User-Agent (موديل الأندرويد إن ظهر) */
+function deviceLabel(fp, fallback) {
+  const ua = (fp && fp.ua) || '';
+  let dev = '';
+  const m = ua.match(/Android[^;)]*;\s*([^;)]+)\)/i);
+  if (m) dev = 'Android — ' + m[1].replace(/\s*Build\/.*$/i, '').trim();
+  else if (/iPhone/i.test(ua)) dev = 'iPhone';
+  else if (/iPad/i.test(ua) || ((fp && fp.platform) === 'MacIntel' && fp && fp.touch > 1)) dev = 'iPad';
+  else if (/Windows/i.test(ua)) dev = 'Windows';
+  else if (/Macintosh|Mac OS/i.test(ua)) dev = 'Mac';
+  else if (/Linux/i.test(ua)) dev = 'Linux';
+  else dev = fallback || '';
+  let br = '';
+  if (/Edg\//.test(ua)) br = 'Edge';
+  else if (/SamsungBrowser/i.test(ua)) br = 'Samsung Internet';
+  else if (/Firefox|FxiOS/i.test(ua)) br = 'Firefox';
+  else if (/OPR\/|Opera/i.test(ua)) br = 'Opera';
+  else if (/CriOS|Chrome/i.test(ua)) br = 'Chrome';
+  else if (/Safari/i.test(ua)) br = 'Safari';
+  return [dev, br].filter(Boolean).join(' · ');
+}
+/* سطور البصمة بصيغة إشعار تيليغرام (HTML) — كل قيمة مهربّة بـ esc */
+function fpText(fp) {
+  if (!fp) return '';
+  const L = ['🧬 <b>بصمة الجهاز:</b> <code>' + esc(fp.fpId) + '</code>'];
+  if (fp.canvas) L.push('🎨 Canvas: <code>' + esc(fp.canvas) + '</code>');
+  if (fp.screen) L.push('🖥 الشاشة: ' + esc(fp.screen) + (fp.avail ? ' (متاح ' + esc(fp.avail) + ')' : '') +
+    (fp.dpr ? ' ×' + fp.dpr : '') + (fp.colorDepth ? ' — ' + fp.colorDepth + 'bit' : ''));
+  if (fp.platform || fp.vendor) L.push('⚙️ المنصة: ' + esc([fp.platform, fp.vendor].filter(Boolean).join(' · ')));
+  if (fp.cores || fp.mem) L.push('🧠 المعالج: ' + (fp.cores ? fp.cores + ' نواة' : '؟') + (fp.mem ? ' — ذاكرة ~' + fp.mem + 'GB' : ''));
+  if (fp.lang || fp.tz) L.push('🌍 اللغة: ' + esc(fp.lang || '-') + (fp.langs ? ' (' + esc(fp.langs) + ')' : '') +
+    (fp.tz ? ' — المنطقة: ' + esc(fp.tz) : ''));
+  if (fp.touch != null) L.push('👆 لمس: ' + fp.touch + ' نقطة');
+  if (fp.conn) L.push('📶 الاتصال: ' + esc(fp.conn));
+  if (fp.webgl) L.push('🎮 GPU: ' + esc(fp.webgl));
+  if (fp.ua) L.push('🧭 UA: <code>' + esc(fp.ua) + '</code>');
+  return L.join('\n') + '\n';
+}
+/* حفظ حدث بالسجل التاريخي (ما بيوقف الشراء/الدخول لو فشل الحفظ) */
+async function logEvent(type, o) {
+  const e = Object.assign({ t: Date.now(), net: NET_NAME, type }, o || {});
+  try { await store.addEvent(e); } catch (err) { console.error('logEvent', err.message); }
+  return e;
+}
+/* منع إشعارين لنفس الدخول: صفحة البورتال (بصمة) وسكربت الراوتر conup (MAC)
+   بيبعتوا لنفس تسجيل الدخول. منبعت إشعار واحد خلال 3 دقائق، إلا إذا الأول
+   كان بدون بصمة ووصلت البصمة بعدها. السجل التاريخي بيحفظ الاثنين دايماً. */
+const lastLoginNotify = new Map();
+function shouldNotifyLogin(user, hasFp) {
+  const now = Date.now(), prev = lastLoginNotify.get(user);
+  if (!prev || now - prev.t > 180000) { lastLoginNotify.set(user, { t: now, fp: !!hasFp }); return true; }
+  if (hasFp && !prev.fp) { prev.fp = true; prev.t = now; return true; }
+  return false;
+}
+
 /* بتنادى لما يوزر يسجّل دخول (من صفحة الدخول أو من سكربت الراوتر) إنو يوزر سجّل دخول. بتتصرف فقط أول مرة لكل يوزر */
-async function onLogin(user, mac, cip, device) {
+async function onLogin(user, mac, cip, device, fp, source) {
   if (!user) return false;
   const info = await lookupCard(user);
   const plan = info && PLANS.find(p => p.id === info.plan);
@@ -893,19 +1005,26 @@ async function onLogin(user, mac, cip, device) {
   const minutes = TEST_FORCE_MINUTES || (plan && plan.minutes) || 0;
   const rec = { user, plan: plan ? plan.id : null, planName: plan ? plan.name : 'غير معروفة', t,
                 exp: minutes ? t + minutes * 60000 : null, mac: mac || '', ip: cip || '', warned: false, done: false };
-  if (!(await store.hSetNX('acts', user, JSON.stringify(rec)))) return false;   // مو أول مرة -> تجاهل
-  acts[user] = rec;
-  notify('🟢 <b>تم تفعيل بطاقة (أول تسجيل دخول)</b>\n━━━━━━━━━━\n' +
+  const first = await store.hSetNX('acts', user, JSON.stringify(rec));   // أول مرة = تفعيل وبدء عدّاد الانتهاء
+  if (first) acts[user] = rec;
+  const exp = first ? rec.exp : (acts[user] && acts[user].exp);
+  const dev = deviceLabel(fp, device);
+  await logEvent('login', { user, plan: rec.planName, mac: mac || '', ip: cip || '',
+                            device: dev, fp: fp || null, source: source || '', first: !!first });
+  if (!shouldNotifyLogin(user, !!fp)) return first;   // نفس الدخول وصل من مصدر ثاني (بورتال + راوتر)
+  notify((first ? '🟢 <b>تم تفعيل بطاقة (أول تسجيل دخول)</b>' : '🔵 <b>تسجيل دخول</b>') +
+    ' — شبكة ' + NET_NAME + '\n━━━━━━━━━━\n' +
     '👤 اليوزر: <code>' + esc(user) + '</code>\n' +
     (info && info.pass ? '🔑 الباسورد: <code>' + esc(info.pass) + '</code>\n' : '') +
     '📦 الباقة: ' + esc(rec.planName) + '\n' +
-    '🕐 وقت التفعيل: ' + fmtDT(t) + '\n' +
-    (rec.exp ? '⏳ تنتهي: ' + fmtDT(rec.exp) + ' (بعد ' + fmtDur(rec.exp - t) + ')\n' : '♾ بدون تاريخ انتهاء\n') +
+    '🕐 الوقت: ' + fmtDT(t) + '\n' +
+    (exp ? '⏳ تنتهي: ' + fmtDT(exp) + (exp > t ? ' (باقي ' + fmtDur(exp - t) + ')' : ' (منتهية)') + '\n' : '♾ بدون تاريخ انتهاء\n') +
     (mac ? '📱 MAC: <code>' + esc(mac) + '</code>\n' : '') +
-    (cip ? '🌐 IP الجهاز: <code>' + esc(cip) + '</code>\n' : '') +
-    (device ? '📱 الجهاز: ' + esc(device) + '\n' : '') +
+    (cip ? '🌐 IP: <code>' + esc(cip) + '</code>\n' : '') +
+    (dev ? '📱 الجهاز: ' + esc(dev) + '\n' : '') +
+    fpText(fp) +
     (info && info.inStock ? '\n🚨 <b>تنبيه:</b> هذه البطاقة ما انباعت عبر السيرفر (لسا بالمخزون)! ممكن حدا خمّنها.' : ''));
-  return true;
+  return first;
 }
 
 /* فحص دوري: قرب انتهاء البطاقات + انتهاؤها + انقطاع الراوتر */
@@ -997,9 +1116,12 @@ async function handle(req, res) {
       return send(res, 409, { ok: false, error: 'نفدت بطاقات هذه الباقة حالياً، تواصل مع وسام' });
 
     /* (ب) أمان تكرار رسالة الدفع: حظر 10 دقائق، وبعدها وخلال ساعة موافقة وسام */
-    const gate = await dupGate({ message: b.message, plan, channel: 'portal', ip, amount: sms.amount, balance: sms.balance });
+    const fp = sanitizeFp(b.fp, req.headers['user-agent']);
+    const mac = cleanStr(b.mac, 20);
+    const gate = await dupGate({ message: b.message, plan, channel: 'portal', ip, mac, fp, amount: sms.amount, balance: sms.balance });
     if (gate.action === 'block') {
-      notify('⚠️ <b>محاولة شراء برسالة مكررة (محظورة)</b>\n📦 ' + esc(plan.name) + '\n🌐 ' + esc(ip) + '\n<code>' + esc(normalize(b.message).slice(0, 200)) + '</code>');
+      await logEvent('buy_blocked', { plan: plan.name, price: plan.price, channel: 'portal', ip, mac, device: deviceLabel(fp), fp });
+      notify('⚠️ <b>محاولة شراء برسالة مكررة (محظورة)</b> — شبكة ' + NET_NAME + '\n📦 ' + esc(plan.name) + '\n🌐 ' + esc(ip) + '\n' + (mac ? '📱 MAC: <code>' + esc(mac) + '</code>\n' : '') + (deviceLabel(fp) ? '📱 الجهاز: ' + esc(deviceLabel(fp)) + '\n' : '') + fpText(fp) + '<code>' + esc(normalize(b.message).slice(0, 200)) + '</code>');
       return send(res, 409, { ok: false, error: 'عذرا حدث خطأ، تواصل مع وسام' });
     }
     if (gate.action === 'wait')
@@ -1027,18 +1149,23 @@ async function handle(req, res) {
     const card = JSON.parse(raw);
     await store.addSale({ t: Date.now(), plan: plan.name, price: plan.price, balance: sms.balance, user: card.u, pass: card.p,
                           msg: normalize(b.message).slice(0, 300), ip, receipt: !!receipt });
+    await logEvent('buy', { user: card.u, plan: plan.name, price: plan.price, channel: 'portal', ip, mac, device: deviceLabel(fp), fp });
     await markUsed(hash);
 
     /* (هـ) إشعارات تيليجرام: البيعة + تحذير المخزون */
     const left = await store.count(plan.id);
-    notify('💰 <b>بيعة جديدة</b>\n━━━━━━━━━━\n' +
+    notify('💰 <b>بيعة جديدة</b> — شبكة ' + NET_NAME + '\n━━━━━━━━━━\n' +
       '📦 الباقة: ' + esc(plan.name) + ' (' + plan.price + ' شيكل)\n' +
       '👤 اليوزر: <code>' + esc(card.u) + '</code>\n' +
       '🔑 الباسورد: <code>' + esc(card.p) + '</code>\n━━━━━━━━━━\n' +
       '💳 رسالة الدفع:\n<code>' + esc(normalize(b.message).slice(0, 300)) + '</code>\n' +
       '💵 رصيد الزبون بعد الدفع: ' + sms.balance.toFixed(2) + ' ILS\n' +
       (receipt ? '✅ تم تأكيد الاستلام من جوالك' + (receipt.from ? ' (المرسل: ' + esc(receipt.from) + ')' : '') + '\n' : '') +
-      '🌐 IP: ' + esc(ip) + '\n🕐 ' + fmtDT(Date.now()));
+      '🌐 IP: ' + esc(ip) + '\n' +
+      (mac ? '📱 MAC: <code>' + esc(mac) + '</code>\n' : '') +
+      (deviceLabel(fp) ? '📱 الجهاز: ' + esc(deviceLabel(fp)) + '\n' : '') +
+      fpText(fp) +
+      '🕐 ' + fmtDT(Date.now()));
     if (left <= LOW_STOCK) {
       notify((left === 0 ? '🚨 <b>نفد مخزون باقة ' : '⚠️ <b>مخزون قليل: باقة ') + esc(plan.name) + '</b>\nالمتبقي: <b>' + left + '</b> بطاقة',
         { inline_keyboard: [[{ text: '➕ إضافة بطاقات لهذه الباقة', callback_data: 'a:' + plan.id }]] });
@@ -1110,7 +1237,8 @@ async function handle(req, res) {
     const user = String(b.user || '').slice(0, 64), pass = String(b.pass || '').slice(0, 64);
     if (!user) return;
     const info = await lookupCard(user);
-    if (info && info.pass && eq(info.pass, pass)) await onLogin(user, '', '', devName(req.headers['user-agent']));
+    if (info && info.pass && eq(info.pass, pass))
+      await onLogin(user, cleanStr(b.mac, 20), ip, devName(req.headers['user-agent']), sanitizeFp(b.fp, req.headers['user-agent']), 'portal');
     return;
   }
 
@@ -1124,7 +1252,7 @@ async function handle(req, res) {
   if (p === '/api/hs/login' && req.method === 'POST') {
     const b = await bodyObj(req);
     if (!isRouter(req, b)) return send(res, 401, { ok: false });
-    const first = await onLogin(String(b.user || '').slice(0, 64), String(b.mac || '').slice(0, 20), String(b.ip || '').slice(0, 45));
+    const first = await onLogin(String(b.user || '').slice(0, 64), String(b.mac || '').slice(0, 20), String(b.ip || '').slice(0, 45), '', null, 'router');
     return send(res, 200, { ok: true, first });
   }
 
@@ -1170,7 +1298,19 @@ async function handle(req, res) {
     const stock = {}, cards = {};
     for (const pl of PLANS) { cards[pl.id] = (await store.list(pl.id)).map(x => JSON.parse(x)); stock[pl.id] = cards[pl.id].length; }
     const actsList = Object.values(acts).sort((a, b) => b.t - a.t).slice(0, 100);
-    return send(res, 200, { ok: true, plans: PLANS, stock, cards, sales: await store.sales(100), acts: actsList, router });
+    return send(res, 200, { ok: true, plans: PLANS, stock, cards, sales: await store.sales(100), acts: actsList, events: await store.events(50), router });
+  }
+  /* سجل تاريخي مفلتر: ?user= أو ?mac= أو ?fp= (fpId) أو ?type=login|buy و ?limit= */
+  if (p === '/api/admin/events' && req.method === 'GET') {
+    if (!isAdmin(req)) return send(res, 401, { ok: false });
+    const q = u.searchParams;
+    const limit = Math.min(Math.max(Number(q.get('limit')) || 100, 1), 500);
+    let evs = await store.events(EVENTS_MAX);
+    if (q.get('user')) evs = evs.filter(e => e.user === q.get('user'));
+    if (q.get('mac')) evs = evs.filter(e => (e.mac || '').toLowerCase() === q.get('mac').toLowerCase());
+    if (q.get('fp')) evs = evs.filter(e => e.fp && e.fp.fpId === q.get('fp'));
+    if (q.get('type')) evs = evs.filter(e => e.type === q.get('type'));
+    return send(res, 200, { ok: true, net: NET_NAME, events: evs.slice(0, limit) });
   }
   if (p === '/api/admin/cards' && req.method === 'POST') {
     if (!isAdmin(req)) return send(res, 401, { ok: false });
@@ -1195,7 +1335,7 @@ async function handle(req, res) {
 /* ==========================================================================
    10) تشغيل السيرفر
    ========================================================================== */
-(async () => {
+if (require.main === module) (async () => {
   try { await loadActs(); await migrateMeta(); } catch (e) { console.error('startup', e.message); }
   http.createServer((req, res) => {
     handle(req, res).catch(e => { console.error(e); if (!res.headersSent) send(res, 500, { ok: false, error: 'خطأ بالسيرفر' }); });
@@ -1204,3 +1344,6 @@ async function handle(req, res) {
   console.log('WhatsApp:', WA_ON ? 'مفعّلة (Cloud API)' : 'غير مفعّلة (ناقص متغيرات WHATSAPP_*)');
   setInterval(() => tick().catch(e => console.error('tick', e.message)), TICK_MS).unref();
 })();
+
+/* للاختبارات المحلية فقط (ما بيأثر على التشغيل) */
+module.exports = { sanitizeFp, fpText, deviceLabel, shouldNotifyLogin, logEvent, store, NET_NAME };

@@ -69,6 +69,7 @@ pre{border:1px solid #2c3a5e}
   <button id="add">إضافة للمخزون</button><div id="msg"></div></div>
  <div class="box"><h2>كل البطاقات المتاحة</h2><div id="cardsList"></div></div>
  <div class="box wide"><h2>البطاقات المفعّلة</h2><div style="overflow-x:auto"><table><thead><tr><th>اليوزر</th><th>الباقة</th><th>التفعيل</th><th>تنتهي</th></tr></thead><tbody id="acts"></tbody></table></div></div>
+ <div class="box wide"><h2>سجل الدخول والشراء (مع بصمة الجهاز)</h2><div style="overflow-x:auto"><table><thead><tr><th>الوقت</th><th>النوع</th><th>اليوزر</th><th>الباقة</th><th>MAC</th><th>IP</th><th>الجهاز</th><th>البصمة</th></tr></thead><tbody id="events"></tbody></table></div></div>
  <div class="box wide"><h2>آخر المبيعات</h2><div style="overflow-x:auto"><table><thead><tr><th>الوقت</th><th>الباقة</th><th>السعر</th><th>اليوزر</th><th>الباسورد</th><th>الرصيد</th></tr></thead><tbody id="sales"></tbody></table></div></div>
  </div>
 </div>
@@ -116,6 +117,14 @@ function load(){api('/api/admin/summary').then(function(d){
  // البطاقات المفعّلة
  var ta=$('acts');ta.innerHTML='';
  (d.acts||[]).forEach(function(a){var tr=document.createElement('tr');tr.appendChild(td(a.user));tr.appendChild(td(a.planName));tr.appendChild(td(dt(a.t)));tr.appendChild(td(a.exp?dt(a.exp):'دائمة'));ta.appendChild(tr)});
+
+ // سجل الدخول والشراء
+ var te=$('events');te.innerHTML='';
+ var evName={login:'تسجيل دخول',buy:'شراء',buy_blocked:'شراء محظور',buy_pending:'شراء بانتظار موافقة'};
+ (d.events||[]).forEach(function(e){var tr=document.createElement('tr');
+  tr.appendChild(td(dt(e.t)));tr.appendChild(td(evName[e.type]||e.type));tr.appendChild(td(e.user||'-'));
+  tr.appendChild(td(e.plan||'-'));tr.appendChild(td(e.mac||'-'));tr.appendChild(td(e.ip||e.to||'-'));
+  tr.appendChild(td(e.device||'-'));tr.appendChild(td(e.fp?e.fp.fpId:'-'));te.appendChild(tr)});
 
  // المبيعات
  var tb=$('sales');tb.innerHTML='';
