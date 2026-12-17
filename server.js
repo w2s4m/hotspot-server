@@ -31,7 +31,7 @@ const RECEIPT_MAX_AGE_MIN = Number(process.env.RECEIPT_MAX_AGE_MIN || 30);
 const HASH_TTL_SEC = 60 * 60 * 24 * 30;                        // رسالة الدفع المستخدمة ما بتنقبل 30 يوم
 const DUP_WINDOW_SEC = 10 * 60;                                 // حظر إعادة الشراء بنفس رسالة الدفع خلال 10 دقائق (طلب وسام 2026-12-10)
 const SEEN_TTL_SEC = 60 * 60;                                   // تذكّر رسالة الدفع المستخدمة ساعة وحدة: بعد الـ10 دقائق وخلال الساعة الشراء بده موافقة وسام
-const PEND_TTL_MS = 30 * 60 * 1000;                             // طلب الموافقة بينتهي إذا وسام ما رد خلال 30 دقيقة
+const PEND_TTL_MS = Number(process.env.PEND_TTL_MS || 30 * 60 * 1000); // طلب الموافقة بينتهي إذا وسام ما رد خلال 30 دقيقة
 
 const TG_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';         // توكن بوت تيليجرام
 const OWNERS = String(process.env.TELEGRAM_CHAT_ID || '')      // رقمك (ممكن أكتر من رقم بفاصلة)
@@ -700,7 +700,7 @@ async function waPickPlan(to, plan) {
   if ((await store.count(plan.id)) === 0)
     return waText(to, 'نفدت بطاقات باقة «' + plan.name + '» حالياً 😔\nاكتب «قائمة» لعرض باقي الباقات.');
   waSess.set(to, { planId: plan.id, t: Date.now() });
-  return waText(to, '📦 الباقة: ' + plan.name + ' — ' + plan.price + ' شيكل\n\n💳 حوّل ' + plan.price + ' شيكل عبر Jawwal Pay إلى الرقم:\n0' + SELLER_LAST9 + '\n\nثم الصق هنا رسالة تأكيد التحويل اللي وصلتك من JAWWAL PAY، وبوصلك البطاقة فوراً.\n(للإلغاء اكتب: الغاء)');
+  return waText(to, '📦 الباقة: ' + plan.name + ' — ' + plan.price + ' شيكل\n\n💳 حوّل ' + plan.price + ' شيكل عبر Jawwal Pay إلى الرقم:\n0' + SELLER_LAST9 + '\n\nثم الصق هنا رسالة تأكيد التحويل اللي وصلتك من JAWWAL PAY، وبعد تأكيد الدفع بوصلك البطاقة.\n(للإلغاء اكتب: الغاء)');
 }
 /* تنفيذ شراء واتساب: نفس فحوصات /api/buy (الصيغة + المبلغ + رقم البائع + المخزون) */
 async function waBuy(to, plan, message) {
@@ -714,14 +714,14 @@ async function waBuy(to, plan, message) {
     waSess.delete(to);
     return waText(to, 'نفدت بطاقات هذه الباقة حالياً 😔\nاكتب «قائمة» لاختيار باقة ثانية.');
   }
-  /* أمان تكرار رسالة الدفع: حظر 10 دقائق، وبعدها وخلال ساعة موافقة وسام */
+  /* أمان الشراء: كل شراء بده موافقة وسام قبل تسليم البطاقة (طلب 2026-12-17)؛ تكرار الرسالة خلال 10 دقائق محظور */
   const gate = await dupGate({ message, plan, channel: 'wa', to, amount: sms.amount, balance: sms.balance });
   if (gate.action === 'block') {
     await logEvent('buy_blocked', { plan: plan.name, price: plan.price, channel: 'wa', to, fp: null });
     notify('⚠️ <b>محاولة شراء واتساب برسالة مكررة (محظورة)</b>\n📦 ' + esc(plan.name) + '\n📱 الزبون: <code>' + esc(to) + '</code>\n<code>' + esc(normalize(message).slice(0, 200)) + '</code>');
     return waText(to, 'عذرا حدث خطأ، تواصل مع وسام');
   }
-  if (gate.action === 'wait') { waSess.delete(to); return waText(to, 'يرجى الانتظار لحظات يتم تجهيز بطاقتك'); }
+  if (gate.action === 'wait') { waSess.delete(to); return waText(to, '⏳ جاري تجهيز بطاقتك، يرجى الانتظار لحظات...'); }
   const hash = gate.hash;
   /* سحب البطاقة من المخزون (ذرّي: مستحيل تنباع مرتين) */
   const raw = await store.pop(plan.id);
@@ -748,10 +748,12 @@ async function waBuy(to, plan, message) {
   return waText(to, '✅ تم الشراء بنجاح!\n📦 الباقة: ' + plan.name + '\n👤 اليوزر: ' + card.u + '\n🔑 الباسورد: ' + card.p + '\n\nاتصل بشبكة الواي فاي وسجّل دخول بهاي البيانات.\nشكراً لثقتك بـ WESAM NET 🐦‍🔥 (R) 🙏');
 }
 /* ==========================================================================
-   أمان الشراء: نفس رسالة الدفع
-   - أول استخدام: بطاقة فورية
-   - تكرار خلال 10 دقائق: حظر + «عذرا حدث خطأ، تواصل مع وسام»
-   - تكرار بعد 10 دقائق وخلال ساعة من آخر استخدام ناجح: انتظار موافقة وسام
+   أمان الشراء (طلب وسام 2026-12-17): كل شراء بده موافقته قبل تسليم البطاقة
+   - شراء جديد (رسالة دفع جديدة): انتظار موافقة وسام (أزرار ✅/❌)،
+     والزبون بيشوف «جاري تجهيز بطاقتك» لحد ما يوافق أو يرفض أو تنتهي المهلة
+   - تكرار نفس الرسالة خلال 10 دقائق من استخدام/رفض سابق: حظر + «عذرا حدث خطأ، تواصل مع وسام»
+   - تكرار بعد 10 دقائق وخلال ساعة من آخر استخدام ناجح: انتظار موافقة مع تنبيه إنها مستخدمة من قبل
+   - المهلة 30 دقيقة: إذا وسام ما رد بينتهي الطلب والزبون بيوصله خطأ عام
    ========================================================================== */
 async function dupGate(o) {
   const hash = smsDupHash(o.message);
@@ -763,31 +765,30 @@ async function dupGate(o) {
     return { action: 'block', hash };
   }
   const seen = await store.seenGet(hash);
-  if (seen) {
-    await store.releaseHash(hash);   // ما منحظر أثناء الانتظار؛ طلب الموافقة نفسه بيمنع التكرار
-    const id = crypto.randomBytes(6).toString('hex');
-    const pend = { id, hash, planId: o.plan.id, planName: o.plan.name, price: o.plan.price,
-      channel: o.channel, to: o.to || '', ip: o.ip || '', mac: o.mac || '', fp: o.fp || null, msg: normalize(o.message).slice(0, 300),
-      amount: o.amount, balance: o.balance, firstUse: seen, t: Date.now(),
-      exp: Date.now() + PEND_TTL_MS, status: 'wait', card: null, decidedAt: 0 };
-    await store.putPend(id, pend);
-    await logEvent('buy_pending', { plan: pend.planName, price: pend.price, channel: pend.channel, to: pend.to, ip: pend.ip, mac: pend.mac, device: deviceLabel(pend.fp), fp: pend.fp });
-    notify('🟡 <b>طلب شراء برسالة دفع مستخدمة من قبل — بده موافقتك</b>\n━━━━━━━━━━\n' +
-      '📦 الباقة: ' + esc(pend.planName) + ' (' + pend.price + ' شيكل)\n' +
-      (pend.channel === 'wa' ? '📱 القناة: واتساب — الزبون: <code>' + esc(pend.to) + '</code>\n'
-                             : '🌐 القناة: صفحة الشبكة — IP: ' + esc(pend.ip) + '\n') +
-      '💳 رسالة الدفع:\n<code>' + esc(pend.msg) + '</code>\n' +
-      '💵 رصيد الزبون بعد الدفع: ' + Number(pend.balance).toFixed(2) + ' ILS\n' +
-      '🕐 أول استخدام للرسالة: ' + fmtDT(pend.firstUse) + '\n' +
-      (pend.mac ? '📱 MAC: <code>' + esc(pend.mac) + '</code>\n' : '') +
-      (deviceLabel(pend.fp) ? '📱 الجهاز: ' + esc(deviceLabel(pend.fp)) + '\n' : '') +
-      fpText(pend.fp) +
-      '⏳ إذا ما رديت خلال 30 دقيقة بينتهي الطلب لحاله.\n' +
-      'تأكد إن التحويلة وصلتك فعلاً قبل ما توافق.',
-      { inline_keyboard: [[{ text: '✅ موافق', callback_data: 'ok:' + id }, { text: '❌ رفض', callback_data: 'no:' + id }]] });
-    return { action: 'wait', id };
-  }
-  return { action: 'go', hash };
+  if (seen) await store.releaseHash(hash);   // رسالة مستخدمة من قبل: ما منحظر أثناء الانتظار؛ طلب الموافقة نفسه بيمنع التكرار
+  const id = crypto.randomBytes(6).toString('hex');
+  const pend = { id, hash, planId: o.plan.id, planName: o.plan.name, price: o.plan.price,
+    channel: o.channel, to: o.to || '', ip: o.ip || '', mac: o.mac || '', fp: o.fp || null, msg: normalize(o.message).slice(0, 300),
+    amount: o.amount, balance: o.balance, reason: seen ? 'reused' : 'new', firstUse: seen || 0, t: Date.now(),
+    exp: Date.now() + PEND_TTL_MS, status: 'wait', card: null, decidedAt: 0 };
+  await store.putPend(id, pend);
+  await logEvent('buy_pending', { plan: pend.planName, price: pend.price, channel: pend.channel, to: pend.to, ip: pend.ip, mac: pend.mac, device: deviceLabel(pend.fp), fp: pend.fp, reason: pend.reason });
+  notify((seen ? '🟡 <b>طلب شراء برسالة دفع مستخدمة من قبل — بده موافقتك</b>'
+               : '🟡 <b>طلب شراء جديد — بده موافقتك</b>') + ' — شبكة ' + NET_NAME + '\n━━━━━━━━━━\n' +
+    '📦 الباقة: ' + esc(pend.planName) + ' (' + pend.price + ' شيكل)\n' +
+    (pend.channel === 'wa' ? '📱 القناة: واتساب — الزبون: <code>' + esc(pend.to) + '</code>\n'
+                           : '🌐 القناة: صفحة الشبكة — IP: ' + esc(pend.ip) + '\n') +
+    '💳 رسالة الدفع:\n<code>' + esc(pend.msg) + '</code>\n' +
+    '💵 رصيد الزبون بعد الدفع: ' + Number(pend.balance).toFixed(2) + ' ILS\n' +
+    (seen ? '🕐 أول استخدام للرسالة: ' + fmtDT(pend.firstUse) + '\n' : '') +
+    (pend.mac ? '📱 MAC: <code>' + esc(pend.mac) + '</code>\n' : '') +
+    (deviceLabel(pend.fp) ? '📱 الجهاز: ' + esc(deviceLabel(pend.fp)) + '\n' : '') +
+    fpText(pend.fp) +
+    '🕐 الوقت: ' + fmtDT(pend.t) + '\n' +
+    '⏳ الزبون بيستنى «جاري تجهيز بطاقتك» — إذا ما رديت خلال 30 دقيقة بينتهي الطلب لحاله.\n' +
+    'تأكد إن التحويلة وصلتك فعلاً قبل ما توافق.',
+    { inline_keyboard: [[{ text: '✅ موافق', callback_data: 'ok:' + id }, { text: '❌ رفض', callback_data: 'no:' + id }]] });
+  return { action: 'wait', id };
 }
 /* بعد كل بيعة ناجحة: جدّد تذكّر الرسالة ساعة من هلقيت */
 async function markUsed(hash) { await store.seenSet(hash, Date.now(), SEEN_TTL_SEC); }
@@ -1115,7 +1116,7 @@ async function handle(req, res) {
     if ((await store.count(plan.id)) === 0)
       return send(res, 409, { ok: false, error: 'نفدت بطاقات هذه الباقة حالياً، تواصل مع وسام' });
 
-    /* (ب) أمان تكرار رسالة الدفع: حظر 10 دقائق، وبعدها وخلال ساعة موافقة وسام */
+    /* (ب) أمان الشراء: كل شراء بده موافقة وسام قبل تسليم البطاقة؛ تكرار الرسالة خلال 10 دقائق محظور */
     const fp = sanitizeFp(b.fp, req.headers['user-agent']);
     const mac = cleanStr(b.mac, 20);
     const gate = await dupGate({ message: b.message, plan, channel: 'portal', ip, mac, fp, amount: sms.amount, balance: sms.balance });
@@ -1125,7 +1126,7 @@ async function handle(req, res) {
       return send(res, 409, { ok: false, error: 'عذرا حدث خطأ، تواصل مع وسام' });
     }
     if (gate.action === 'wait')
-      return send(res, 200, { ok: false, pending: true, id: gate.id, error: 'يرجى الانتظار لحظات يتم تجهيز بطاقتك' });
+      return send(res, 200, { ok: false, pending: true, id: gate.id, error: 'جاري تجهيز بطاقتك' });
     const hash = gate.hash;
 
     /* (ج) تأكيد الاستلام من جوالك (إذا مفعّل REQUIRE_RECEIPT) */
@@ -1177,7 +1178,7 @@ async function handle(req, res) {
   if (p === '/api/buy/status' && req.method === 'GET') {
     const pend = await store.getPend(u.searchParams.get('id') || '');
     if (!pend) return send(res, 200, { ok: false, status: 'gone', error: 'عذرا حدث خطأ، تواصل مع وسام' });
-    if (pend.status === 'wait') return send(res, 200, { ok: false, status: 'wait', error: 'يرجى الانتظار لحظات يتم تجهيز بطاقتك' });
+    if (pend.status === 'wait') return send(res, 200, { ok: false, status: 'wait', error: 'جاري تجهيز بطاقتك' });
     if (pend.status === 'ok') return send(res, 200, { ok: true, status: 'ok', plan: pend.planName, username: pend.card.u, password: pend.card.p });
     return send(res, 200, { ok: false, status: pend.status, error: 'عذرا حدث خطأ، تواصل مع وسام' });
   }
