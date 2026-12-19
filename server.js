@@ -742,7 +742,7 @@ async function waBuy(to, plan, message) {
       '💵 رصيد الزبون بعد الدفع: ' + sms.balance.toFixed(2) + ' ILS'] }));
   if (left <= LOW_STOCK) {
     notify(routerText(left === 0 ? '🚨 <b>نفد مخزون باقة</b>' : '⚠️ <b>مخزون قليل</b>',
-      ['📦 الباقة: ' + esc(plan.name), '🕐 الآن: ' + fmtDT(Date.now()), '🎫 المتبقي: <b>' + left + '</b> بطاقة']),
+      ['📦 الباقة: ' + esc(plan.name), '🕐 الآن: ' + fmtDT(Date.now()), '🎫 المتبقي: <b>' + left + '</b> بطاقة'], {}),
       { inline_keyboard: [[{ text: '➕ إضافة بطاقات لهذه الباقة', callback_data: 'a:' + plan.id }]] });
   }
   return waText(to, '✅ تم الشراء بنجاح!\n📦 الباقة: ' + plan.name + '\n👤 اليوزر: ' + card.u + '\n🔑 الباسورد: ' + card.p + '\n\nاتصل بشبكة الواي فاي وسجّل دخول بهاي البيانات.\nشكراً لثقتك بـ WESAM NET 🐦‍🔥 (R) 🙏');
@@ -768,18 +768,18 @@ async function dupGate(o) {
   if (seen) await store.releaseHash(hash);   // رسالة مستخدمة من قبل: ما منحظر أثناء الانتظار؛ طلب الموافقة نفسه بيمنع التكرار
   const id = crypto.randomBytes(6).toString('hex');
   const pend = { id, hash, planId: o.plan.id, planName: o.plan.name, price: o.plan.price,
-    channel: o.channel, to: o.to || '', ip: o.ip || '', mac: o.mac || '', fp: o.fp || null, msg: normalize(o.message).slice(0, 300),
+    channel: o.channel, to: o.to || '', ip: o.publicIp || o.ip || '', deviceIp: cleanIp(o.deviceIp), publicIp: cleanIp(o.publicIp || o.ip), mac: o.mac || '', fp: o.fp || null, msg: normalize(o.message).slice(0, 300),
     amount: o.amount, balance: o.balance, reason: seen ? 'reused' : 'new', firstUse: seen || 0, t: Date.now(),
     exp: Date.now() + PEND_TTL_MS, status: 'wait', card: null, decidedAt: 0 };
   await store.putPend(id, pend);
-  await logEvent('buy_pending', { plan: pend.planName, price: pend.price, channel: pend.channel, to: pend.to, ip: pend.ip, mac: pend.mac, device: deviceLabel(pend.fp), fp: pend.fp, reason: pend.reason });
+  await logEvent('buy_pending', { plan: pend.planName, price: pend.price, channel: pend.channel, to: pend.to, ip: pend.ip, deviceIp: pend.deviceIp, publicIp: pend.publicIp, mac: pend.mac, device: deviceLabel(pend.fp), fp: pend.fp, reason: pend.reason });
   notify(eventText({ title: seen ? '🟡 <b>طلب شراء برسالة دفع مستخدمة من قبل — بده موافقتك</b>'
                                  : '🟡 <b>طلب شراء جديد — بده موافقتك</b>',
     cardLine: '👤 البطاقة: لسه ما تسلّمت — بانتظار موافقتك',
     planName: pend.planName, price: pend.price,
     channelLine: pend.channel === 'wa' ? '📱 القناة: واتساب — الزبون: <code>' + esc(pend.to) + '</code>' : '📱 القناة: صفحة الشبكة',
     now: pend.t, boughtAt: pend.t, activatedAt: 0,
-    fp: pend.fp, ip: pend.channel === 'wa' ? '' : pend.ip, mac: pend.mac,
+    fp: pend.fp, deviceIp: pend.deviceIp, publicIp: pend.publicIp, mac: pend.mac,
     extra: ['💳 رسالة الدفع:\n<code>' + esc(pend.msg) + '</code>',
       '💵 رصيد الزبون بعد الدفع: ' + Number(pend.balance).toFixed(2) + ' ILS',
       seen ? '🕐 أول استخدام للرسالة: ' + fmtDT(pend.firstUse) : '',
@@ -803,7 +803,7 @@ async function decidePend(chat, id, approve, reply) {
     if (pend.channel === 'wa') await waText(pend.to, 'عذرا حدث خطأ، تواصل مع وسام');
     return reply(eventText({ title: '❌ <b>رفضت طلب الشراء</b>', planName: pend.planName, price: pend.price,
       channelLine: pend.channel === 'wa' ? '📱 القناة: واتساب — الزبون: <code>' + esc(pend.to) + '</code>' : '📱 القناة: صفحة الشبكة',
-      boughtAt: pend.t, activatedAt: 0, fp: pend.fp, ip: pend.channel === 'wa' ? '' : pend.ip, mac: pend.mac,
+      boughtAt: pend.t, activatedAt: 0, fp: pend.fp, deviceIp: pend.deviceIp, publicIp: pend.publicIp, mac: pend.mac,
       extra: ['الزبون وصله «عذرا حدث خطأ، تواصل مع وسام».'] }));
   }
   const raw = await store.pop(pend.planId);
@@ -815,17 +815,17 @@ async function decidePend(chat, id, approve, reply) {
   await markUsed(pend.hash);
   await store.addSale({ t: Date.now(), plan: pend.planName, price: pend.price, balance: pend.balance,
     user: card.u, pass: card.p, msg: pend.msg, ip: pend.channel === 'wa' ? 'واتساب ' + pend.to : pend.ip, receipt: false });
-  await logEvent('buy', { user: card.u, plan: pend.planName, price: pend.price, channel: pend.channel, to: pend.to || '', ip: pend.ip || '', mac: pend.mac || '', device: deviceLabel(pend.fp), fp: pend.fp || null, approved: true });
+  await logEvent('buy', { user: card.u, plan: pend.planName, price: pend.price, channel: pend.channel, to: pend.to || '', ip: pend.ip || '', deviceIp: pend.deviceIp || '', publicIp: pend.publicIp || '', mac: pend.mac || '', device: deviceLabel(pend.fp), fp: pend.fp || null, approved: true });
   if (pend.channel === 'wa')
     await waText(pend.to, '✅ تم الشراء بنجاح!\n📦 الباقة: ' + pend.planName + '\n👤 اليوزر: ' + card.u + '\n🔑 الباسورد: ' + card.p + '\n\nاتصل بشبكة الواي فاي وسجّل دخول بهاي البيانات.\nشكراً لثقتك بنا 🙏');
   const left = await store.count(pend.planId);
   if (left <= LOW_STOCK) notify(routerText(left === 0 ? '🚨 <b>نفد مخزون باقة</b>' : '⚠️ <b>مخزون قليل</b>',
-      ['📦 الباقة: ' + esc(pend.planName), '🕐 الآن: ' + fmtDT(Date.now()), '🎫 المتبقي: <b>' + left + '</b> بطاقة']),
+      ['📦 الباقة: ' + esc(pend.planName), '🕐 الآن: ' + fmtDT(Date.now()), '🎫 المتبقي: <b>' + left + '</b> بطاقة'], {}),
     { inline_keyboard: [[{ text: '➕ إضافة بطاقات لهذه الباقة', callback_data: 'a:' + pend.planId }]] });
   return reply(eventText({ title: '✅ <b>وافقت — انبعتت البطاقة للزبون</b>', user: card.u, pass: card.p,
     planName: pend.planName, price: pend.price,
     channelLine: pend.channel === 'wa' ? '📱 القناة: واتساب — الزبون: <code>' + esc(pend.to) + '</code>' : '📱 القناة: صفحة الشبكة',
-    boughtAt: Date.now(), activatedAt: 0, fp: pend.fp, ip: pend.channel === 'wa' ? '' : pend.ip, mac: pend.mac }));
+    boughtAt: Date.now(), activatedAt: 0, fp: pend.fp, deviceIp: pend.deviceIp, publicIp: pend.publicIp, mac: pend.mac }));
 }
 /* إنهاء الطلبات المعلّقة اللي خلصت مهلتها + تنظيف القديمة */
 async function sweepPend() {
@@ -837,7 +837,7 @@ async function sweepPend() {
       if (pend.channel === 'wa') await waText(pend.to, 'عذرا حدث خطأ، تواصل مع وسام');
       notify(eventText({ title: '⌛ <b>انتهت مهلة طلب موافقة بدون رد</b>', planName: pend.planName, price: pend.price,
         channelLine: pend.channel === 'wa' ? '📱 القناة: واتساب — الزبون: <code>' + esc(pend.to) + '</code>' : '📱 القناة: صفحة الشبكة',
-        boughtAt: pend.t, activatedAt: 0, fp: pend.fp, ip: pend.channel === 'wa' ? '' : pend.ip, mac: pend.mac,
+        boughtAt: pend.t, activatedAt: 0, fp: pend.fp, deviceIp: pend.deviceIp, publicIp: pend.publicIp, mac: pend.mac,
         extra: ['الزبون وصله «عذرا حدث خطأ، تواصل مع وسام».'] }));
     } else if (pend.status !== 'wait' && pend.decidedAt && now - pend.decidedAt > 10 * 60000) {
       await store.delPend(pend.id);
@@ -1018,6 +1018,40 @@ async function cardTimes(user) {
   const act = acts[user];
   return { boughtAt, activatedAt: act ? (act.t || 0) : 0 };
 }
+/* فصل عناوين الشبكة (طلب وسام 2026-12-19): MAC + IP الجهاز المحلي + IP العام.
+   IP الجهاز بييجي فعلياً من رابط CoovaChilli (?ip=) أو سكربت conup
+   (FRAMED_IP_ADDRESS)؛ IP العام هو اللي بيشوفه السيرفر من الطلب أو آخر
+   IP عام معروف للراوتر. غير المتاح بيظهر «غير متاح» وما بينخترع. */
+function cleanIp(v) {
+  let x = cleanStr(v, 45).replace(/^::ffff:/i, '');
+  const m = x.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?::\d+)?$/);
+  if (m) return m.slice(1).every(o => Number(o) <= 255) ? m.slice(1).join('.') : '';
+  return /^[0-9a-f:]+$/i.test(x) && x.includes(':') ? x : '';
+}
+function isPrivateIp(v) {
+  const m = cleanIp(v).match(/^(\d+)\.(\d+)\./); if (!m) return false;
+  const a = Number(m[1]), b = Number(m[2]);
+  return a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) ||
+         (a === 192 && b === 168) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127);
+}
+function netInfo(o) {
+  o = o || {};
+  const legacy = cleanIp(o.ip);
+  return {
+    mac: cleanStr(o.mac, 20),
+    deviceIp: cleanIp(o.deviceIp || o.cip) || (isPrivateIp(legacy) ? legacy : ''),
+    publicIp: cleanIp(o.publicIp) || (legacy && !isPrivateIp(legacy) ? legacy : '') ||
+              cleanIp(router.ip) || cleanIp(router.portal && router.portal.ip)
+  };
+}
+function netLines(o) {
+  const n = netInfo(o);
+  return [
+    '🔌 MAC: ' + (n.mac ? '<code>' + esc(n.mac) + '</code>' : 'غير متاح'),
+    '📱 IP الجهاز: ' + (n.deviceIp ? '<code>' + esc(n.deviceIp) + '</code>' : 'غير متاح'),
+    '🌍 IP العام: ' + (n.publicIp ? routerAddr(n.publicIp) : 'غير متاح')
+  ];
+}
 function eventText(o) {
   const now = o.now || Date.now();
   const L = [o.title + ' — شبكة ' + NET_NAME, '━━━━━━━━━━'];
@@ -1033,11 +1067,9 @@ function eventText(o) {
   else if (o.noExp) L.push('♾ بدون تاريخ انتهاء');
   (o.extra || []).forEach(x => { if (x) L.push(x); });
   let t = L.join('\n') + '\n' + deviceSection(o.fp, o.dev);
-  const tail = [];
-  if (o.fp && o.fp.fpId) tail.push('🧬 البصمة: <code>' + esc(o.fp.fpId) + '</code>');
-  if (o.ip) tail.push('🌐 IP: <code>' + esc(o.ip) + '</code>');
-  if (o.mac) tail.push('🔌 MAC: <code>' + esc(o.mac) + '</code>');
-  if (tail.length) t += '\n' + tail.join('\n');
+  const tail = ['🧬 البصمة: ' + (o.fp && o.fp.fpId ? '<code>' + esc(o.fp.fpId) + '</code>' : 'غير متاح')]
+    .concat(netLines(o));
+  t += '\n' + tail.join('\n');
   return t;
 }
 /* عنوان الراوتر العام قابل للنسخ بضغطة مع بورت الإدارة (طلب وسام 2026-12-17) */
@@ -1045,8 +1077,14 @@ function routerAddr(ip) {
   const v = cleanStr(ip, 45).replace(/:\d+$/, '');
   return v ? '<code>' + esc(v) + ':8080</code>' : '<code>-</code>';
 }
-function routerText(title, lines) {
-  return [title + ' — شبكة ' + NET_NAME, '━━━━━━━━━━'].concat(lines.filter(Boolean)).join('\n');
+function routerText(title, lines, net) {
+  const L = lines.filter(Boolean);
+  if (net) {   // إشعار راوتر: MAC/IP الجهاز/IP العام دايماً، بدون تكرار IP العام إن كان بالسطور
+    const nl = netLines(net);
+    L.push(nl[0], nl[1]);
+    if (!L.join('\n').includes(':8080')) L.push(nl[2]);
+  }
+  return [title + ' — شبكة ' + NET_NAME, '━━━━━━━━━━'].concat(L).join('\n');
 }
 /* حفظ حدث بالسجل التاريخي (ما بيوقف الشراء/الدخول لو فشل الحفظ) */
 async function logEvent(type, o) {
@@ -1058,34 +1096,54 @@ async function logEvent(type, o) {
    بيبعتوا لنفس تسجيل الدخول. منبعت إشعار واحد خلال 3 دقائق، إلا إذا الأول
    كان بدون بصمة ووصلت البصمة بعدها. السجل التاريخي بيحفظ الاثنين دايماً. */
 const lastLoginNotify = new Map();
-function shouldNotifyLogin(user, hasFp) {
+const lastLoginInfo = new Map();   // آخر بصمة/MAC/IP لنفس الدخول، لدمجهم بإشعار واحد مكتمل
+function shouldNotifyLogin(user, hasFp, hasMac, hasDeviceIp) {
   const now = Date.now(), prev = lastLoginNotify.get(user);
-  if (!prev || now - prev.t > 180000) { lastLoginNotify.set(user, { t: now, fp: !!hasFp }); return true; }
-  if (hasFp && !prev.fp) { prev.fp = true; prev.t = now; return true; }
+  if (!prev || now - prev.t > 180000) { lastLoginNotify.set(user, { t: now, fp: !!hasFp, mac: !!hasMac, dip: !!hasDeviceIp }); return true; }
+  if ((hasFp && !prev.fp) || (hasMac && !prev.mac) || (hasDeviceIp && !prev.dip)) {
+    prev.fp = prev.fp || !!hasFp; prev.mac = prev.mac || !!hasMac; prev.dip = prev.dip || !!hasDeviceIp; prev.t = now; return true;
+  }
   return false;
 }
 
 /* بتنادى لما يوزر يسجّل دخول (من صفحة الدخول أو من سكربت الراوتر) إنو يوزر سجّل دخول. بتتصرف فقط أول مرة لكل يوزر */
-async function onLogin(user, mac, cip, device, fp, source) {
+async function onLogin(user, mac, deviceIp, publicIp, device, fp, source) {
   if (!user) return false;
   const info = await lookupCard(user);
   const plan = info && PLANS.find(p => p.id === info.plan);
   const t = Date.now();
   const minutes = TEST_FORCE_MINUTES || (plan && plan.minutes) || 0;
+  deviceIp = cleanIp(deviceIp); publicIp = cleanIp(publicIp);
   const rec = { user, plan: plan ? plan.id : null, planName: plan ? plan.name : 'غير معروفة', t,
-                exp: minutes ? t + minutes * 60000 : null, mac: mac || '', ip: cip || '', warned: false, done: false };
+                exp: minutes ? t + minutes * 60000 : null, mac: mac || '', ip: deviceIp || publicIp || '',
+                deviceIp, publicIp, warned: false, done: false };
   const first = await store.hSetNX('acts', user, JSON.stringify(rec));   // أول مرة = تفعيل وبدء عدّاد الانتهاء
   if (first) acts[user] = rec;
   const exp = first ? rec.exp : (acts[user] && acts[user].exp);
   const dev = deviceLabel(fp, device);
-  await logEvent('login', { user, plan: rec.planName, mac: mac || '', ip: cip || '',
-                            device: dev, fp: fp || null, source: source || '', first: !!first });
-  if (!shouldNotifyLogin(user, !!fp)) return first;   // نفس الدخول وصل من مصدر ثاني (بورتال + راوتر)
+  await logEvent('login', { user, plan: rec.planName, mac: mac || '', ip: deviceIp || publicIp || '',
+                            deviceIp, publicIp, device: dev, fp: fp || null, source: source || '', first: !!first });
+  const prevInfo = lastLoginInfo.get(user);
+  const fresh = prevInfo && (t - prevInfo.t <= 180000) ? prevInfo : null;
+  const effFp = fp || (fresh && fresh.fp) || null;
+  const effMac = mac || (fresh && fresh.mac) || '';
+  const effDeviceIp = deviceIp || (fresh && fresh.deviceIp) || '';
+  const effPublicIp = publicIp || (fresh && fresh.publicIp) || '';
+  const effDev = fp ? dev : ((fresh && fresh.dev) || dev);
+  lastLoginInfo.set(user, { t, fp: effFp, mac: effMac, deviceIp: effDeviceIp, publicIp: effPublicIp, dev: effDev });
+  if (acts[user] && ((effMac && !acts[user].mac) || (effDeviceIp && !acts[user].deviceIp) || (effPublicIp && !acts[user].publicIp))) {
+    // MAC/IP وصل متأخر من الراوتر أو البورتال: احفظه لإشعارات الانتهاء
+    if (effMac) acts[user].mac = effMac;
+    if (effDeviceIp) { acts[user].deviceIp = effDeviceIp; acts[user].ip = effDeviceIp; }
+    if (effPublicIp) acts[user].publicIp = effPublicIp;
+    try { await store.hSet('acts', user, JSON.stringify(acts[user])); } catch (e) { console.error(e.message); }
+  }
+  if (!shouldNotifyLogin(user, !!effFp, !!effMac, !!effDeviceIp)) return first;   // نفس الدخول وصل من مصدر ثاني (بورتال + راوتر)
   const times = await cardTimes(user);
   notify(eventText({ title: first ? '🟢 <b>تم تفعيل بطاقة (أول تسجيل دخول)</b>' : '🔵 <b>تسجيل دخول</b>',
     user, pass: info && info.pass, planName: rec.planName, price: plan ? plan.price : null,
     now: t, boughtAt: times.boughtAt, activatedAt: first ? t : times.activatedAt,
-    exp: exp || 0, noExp: !exp, fp, dev, ip: cip, mac,
+    exp: exp || 0, noExp: !exp, fp: effFp, dev: effDev, deviceIp: effDeviceIp, publicIp: effPublicIp, mac: effMac,
     extra: [info && info.inStock ? '🚨 <b>تنبيه:</b> هذه البطاقة ما انباعت عبر السيرفر (لسا بالمخزون)! ممكن حدا خمّنها.' : ''] }));
   return first;
 }
@@ -1101,14 +1159,14 @@ async function tick() {
       rec.warned = true; changed = true;
       const timesW = await cardTimes(rec.user);
       notify(eventText({ title: '⏳ <b>بطاقة بدها تخلص</b>', user: rec.user, planName: rec.planName,
-        boughtAt: timesW.boughtAt, activatedAt: rec.t || timesW.activatedAt, exp: rec.exp, ip: rec.ip, mac: rec.mac }));
+        boughtAt: timesW.boughtAt, activatedAt: rec.t || timesW.activatedAt, exp: rec.exp, ip: rec.ip, deviceIp: rec.deviceIp, publicIp: rec.publicIp, mac: rec.mac }));
     }
     if (left <= 0) {
       rec.done = true; rec.warned = true; changed = true;
       if (-left < 6 * 3600000) {
         const timesE = await cardTimes(rec.user);
         notify(eventText({ title: '⌛ <b>انتهت بطاقة</b>', user: rec.user, planName: rec.planName,
-          boughtAt: timesE.boughtAt, activatedAt: rec.t || timesE.activatedAt, exp: rec.exp, ip: rec.ip, mac: rec.mac }));
+          boughtAt: timesE.boughtAt, activatedAt: rec.t || timesE.activatedAt, exp: rec.exp, ip: rec.ip, deviceIp: rec.deviceIp, publicIp: rec.publicIp, mac: rec.mac }));
       }
     }
     if (changed) { try { await store.hSet('acts', rec.user, JSON.stringify(rec)); } catch (e) { console.error(e.message); } }
@@ -1116,7 +1174,8 @@ async function tick() {
   if (router.t && !router.offlineNotified && now - router.t > OFFLINE_MIN * 60000 && now - startedAt > OFFLINE_MIN * 60000) {
     router.offlineNotified = true;
     notify(routerText('🔴 <b>الراوتر انقطع!</b>',
-      ['🕐 الآن: ' + fmtDT(now), '📡 آخر إشارة: ' + fmtDT(router.t), '🌍 آخر IP عام: ' + routerAddr(router.ip)]));
+      ['🕐 الآن: ' + fmtDT(now), '📡 آخر إشارة: ' + fmtDT(router.t), '🌍 آخر IP عام: ' + routerAddr(router.ip)],
+      { publicIp: router.ip }));
   }
 }
 
@@ -1187,11 +1246,12 @@ async function handle(req, res) {
     /* (ب) أمان الشراء: كل شراء بده موافقة وسام قبل تسليم البطاقة؛ تكرار الرسالة خلال 10 دقائق محظور */
     const fp = sanitizeFp(b.fp, req.headers['user-agent']);
     const mac = cleanStr(b.mac, 20);
-    const gate = await dupGate({ message: b.message, plan, channel: 'portal', ip, mac, fp, amount: sms.amount, balance: sms.balance });
+    const deviceIp = cleanIp(b.deviceIp || b.cip);   // IP الجهاز المحلي من رابط CoovaChilli (?ip=)
+    const gate = await dupGate({ message: b.message, plan, channel: 'portal', ip, publicIp: ip, deviceIp, mac, fp, amount: sms.amount, balance: sms.balance });
     if (gate.action === 'block') {
-      await logEvent('buy_blocked', { plan: plan.name, price: plan.price, channel: 'portal', ip, mac, device: deviceLabel(fp), fp });
+      await logEvent('buy_blocked', { plan: plan.name, price: plan.price, channel: 'portal', ip, deviceIp, publicIp: ip, mac, device: deviceLabel(fp), fp });
       notify(eventText({ title: '⚠️ <b>محاولة شراء برسالة مكررة (محظورة)</b>', planName: plan.name, price: plan.price,
-        channelLine: '📱 القناة: صفحة الشبكة', fp, ip, mac,
+        channelLine: '📱 القناة: صفحة الشبكة', fp, deviceIp, publicIp: ip, mac,
         extra: ['💳 رسالة الدفع:\n<code>' + esc(normalize(b.message).slice(0, 200)) + '</code>'] }));
       return send(res, 409, { ok: false, error: 'عذرا حدث خطأ، تواصل مع وسام' });
     }
@@ -1206,7 +1266,7 @@ async function handle(req, res) {
       if (!receipt) {
         await store.releaseHash(hash);
         notify(eventText({ title: '⏳ <b>زبون دفع بس ما وصل إشعار استلام</b>', planName: plan.name, price: plan.price,
-          channelLine: '📱 القناة: صفحة الشبكة', boughtAt: Date.now(), activatedAt: 0, fp, ip, mac,
+          channelLine: '📱 القناة: صفحة الشبكة', boughtAt: Date.now(), activatedAt: 0, fp, deviceIp, publicIp: ip, mac,
           extra: ['💳 رسالة الدفع:\n<code>' + esc(normalize(b.message).slice(0, 200)) + '</code>',
             'إذا الدفعة وصلتك فعلاً، أعطه بطاقة يدوي.'] }));
         return send(res, 402, { ok: false, error: 'لم يصلنا تأكيد استلام الدفعة بعد. انتظر دقيقة وحاول مرة ثانية' });
@@ -1223,19 +1283,19 @@ async function handle(req, res) {
     const card = JSON.parse(raw);
     await store.addSale({ t: Date.now(), plan: plan.name, price: plan.price, balance: sms.balance, user: card.u, pass: card.p,
                           msg: normalize(b.message).slice(0, 300), ip, receipt: !!receipt });
-    await logEvent('buy', { user: card.u, plan: plan.name, price: plan.price, channel: 'portal', ip, mac, device: deviceLabel(fp), fp });
+    await logEvent('buy', { user: card.u, plan: plan.name, price: plan.price, channel: 'portal', ip, deviceIp, publicIp: ip, mac, device: deviceLabel(fp), fp });
     await markUsed(hash);
 
     /* (هـ) إشعارات تيليجرام: البيعة + تحذير المخزون */
     const left = await store.count(plan.id);
     notify(eventText({ title: '💰 <b>بيعة جديدة</b>', user: card.u, pass: card.p, planName: plan.name, price: plan.price,
-      channelLine: '📱 القناة: صفحة الشبكة', boughtAt: Date.now(), activatedAt: 0, fp, ip, mac,
+      channelLine: '📱 القناة: صفحة الشبكة', boughtAt: Date.now(), activatedAt: 0, fp, deviceIp, publicIp: ip, mac,
       extra: ['💳 رسالة الدفع:\n<code>' + esc(normalize(b.message).slice(0, 300)) + '</code>',
         '💵 رصيد الزبون بعد الدفع: ' + sms.balance.toFixed(2) + ' ILS',
-        receipt ? '✅ تم تأكيد الاستلام من جوالك' + (receipt.from ? ' (المرسل: ' + esc(receipt.from) + ')' : '') : ''] }));
+        receipt ? '✅ تم تأكيد الاستلام من جوالك' + (receipt.from ? ' (المرسل: <code>' + esc(receipt.from) + '</code>)' : '') : ''] }));
     if (left <= LOW_STOCK) {
       notify(routerText(left === 0 ? '🚨 <b>نفد مخزون باقة</b>' : '⚠️ <b>مخزون قليل</b>',
-      ['📦 الباقة: ' + esc(plan.name), '🕐 الآن: ' + fmtDT(Date.now()), '🎫 المتبقي: <b>' + left + '</b> بطاقة']),
+      ['📦 الباقة: ' + esc(plan.name), '🕐 الآن: ' + fmtDT(Date.now()), '🎫 المتبقي: <b>' + left + '</b> بطاقة'], {}),
         { inline_keyboard: [[{ text: '➕ إضافة بطاقات لهذه الباقة', callback_data: 'a:' + plan.id }]] });
     }
     return send(res, 200, { ok: true, plan: plan.name, username: card.u, password: card.p });
@@ -1264,7 +1324,7 @@ async function handle(req, res) {
     if (!m) {
       if (/استلمت/.test(msg)) notify(routerText('⚠️ <b>وصلت رسالة استلام بصيغة غير معروفة</b>',
         ['🕐 الآن: ' + fmtDT(Date.now()), '💳 الرسالة:\n<code>' + esc(msg) + '</code>',
-         'ما انحسبت كدفعة. ابعتها للمطوّر لنضبط الصيغة.']));
+         'ما انحسبت كدفعة. ابعتها للمطوّر لنضبط الصيغة.'], {}));
       return send(res, 200, { ok: true, ignored: 'format' });
     }
     const amount = num(m[1]), from = m[2].slice(0, 60), balance = num(m[3]);
@@ -1272,8 +1332,8 @@ async function handle(req, res) {
     if (!(await store.claimHash(rh, 86400))) return send(res, 200, { ok: true, ignored: 'duplicate' });   // نفس الرسالة انبعتت مرتين
     await store.addReceipt(amount.toFixed(2), { t: Date.now(), from, balance });
     notify(routerText('💵 <b>وصلتك دفعة</b>',
-      ['💰 المبلغ: ' + amount.toFixed(2) + ' ILS', '👤 من: ' + esc(from),
-       '💳 رصيدك الآن: ' + balance.toFixed(2) + ' ILS', '🕐 الآن: ' + fmtDT(Date.now())]));
+      ['💰 المبلغ: ' + amount.toFixed(2) + ' ILS', '👤 من: <code>' + esc(from) + '</code>',
+       '💳 رصيدك الآن: ' + balance.toFixed(2) + ' ILS', '🕐 الآن: ' + fmtDT(Date.now())], {}));
     return send(res, 200, { ok: true });
   }
 
@@ -1289,9 +1349,9 @@ async function handle(req, res) {
     if (b.clients != null) router.clients = String(b.clients).slice(0, 8);
     router.offlineNotified = false;
     if (wasOffline) notify(routerText('🟢 <b>الراوتر رجع اتصل</b>',
-      ['🕐 الآن: ' + fmtDT(router.t), '🌍 IP العام: ' + routerAddr(ip)]));
+      ['🕐 الآن: ' + fmtDT(router.t), '🌍 IP العام: ' + routerAddr(ip)], { publicIp: ip }));
     else if (prevIp && prevIp !== ip) notify(routerText('🔄 <b>تغيّر IP العام للراوتر</b>',
-      ['🕐 الآن: ' + fmtDT(router.t), '🌍 القديم: ' + routerAddr(prevIp), '🌍 الجديد: ' + routerAddr(ip)]));
+      ['🕐 الآن: ' + fmtDT(router.t), '🌍 القديم: ' + routerAddr(prevIp), '🌍 الجديد: ' + routerAddr(ip)], { publicIp: ip }));
     return send(res, 200, { ok: true });
   }
 
@@ -1312,7 +1372,7 @@ async function handle(req, res) {
     if (!user) return;
     const info = await lookupCard(user);
     if (info && info.pass && eq(info.pass, pass))
-      await onLogin(user, cleanStr(b.mac, 20), ip, devName(req.headers['user-agent']), sanitizeFp(b.fp, req.headers['user-agent']), 'portal');
+      await onLogin(user, cleanStr(b.mac, 20), cleanIp(b.deviceIp || b.cip), ip, devName(req.headers['user-agent']), sanitizeFp(b.fp, req.headers['user-agent']), 'portal');
     return;
   }
 
@@ -1326,7 +1386,7 @@ async function handle(req, res) {
   if (p === '/api/hs/login' && req.method === 'POST') {
     const b = await bodyObj(req);
     if (!isRouter(req, b)) return send(res, 401, { ok: false });
-    const first = await onLogin(String(b.user || '').slice(0, 64), String(b.mac || '').slice(0, 20), String(b.ip || '').slice(0, 45), '', null, 'router');
+    const first = await onLogin(String(b.user || '').slice(0, 64), String(b.mac || '').slice(0, 20), cleanIp(b.deviceIp || b.ip), ip, '', null, 'router');
     return send(res, 200, { ok: true, first });
   }
 
@@ -1420,4 +1480,4 @@ if (require.main === module) (async () => {
 })();
 
 /* للاختبارات المحلية فقط (ما بيأثر على التشغيل) */
-module.exports = { sanitizeFp, fpText, deviceLabel, deviceSection, eventText, routerAddr, routerText, cardTimes, shouldNotifyLogin, logEvent, store, NET_NAME };
+module.exports = { sanitizeFp, fpText, deviceLabel, deviceSection, eventText, routerAddr, routerText, netLines, netInfo, cleanIp, isPrivateIp, cardTimes, shouldNotifyLogin, logEvent, store, NET_NAME };
